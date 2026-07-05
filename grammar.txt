@@ -1,0 +1,6 @@
+# The Eh grammar (in full) written in BNF-like form for quick reference:
+# - Metacharacters, < and > are removed
+# - Nonterminals are in Sentence-case 
+# - terminals are lower-case
+
+# TODO

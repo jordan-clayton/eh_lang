@@ -24,4 +24,5 @@ this may change if I decide to transpile to C, or if I have a moment to learn as
 
 ## References:
 - Specification: [link](https://cs.uwaterloo.ca/research/tr/1976/CS-76-45.pdf)
-- TODO (B programming language)
+- User's Reference to B: [OCR web archive](https://web.archive.org/web/20240425202455/https://www.bell-labs.com/usr/dmr/www/kbman.html)
+- User's Reference to B: [Original scan](https://web.archive.org/web/20150317033259/https://www.bell-labs.com/usr/dmr/www/kbman.pdf)
