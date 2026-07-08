@@ -1,6 +1,439 @@
 # The Eh grammar (in full) written in BNF-like form for quick reference:
-# - Metacharacters, < and > are removed
-# - Nonterminals are in Sentence-case 
-# - terminals are lower-case
+# - Multiple productions are OR'd on a new line
+# - Comments for additional information begin with a #
+# - nonterminals are enclosed with < >
+# - terminals are in plaintext as literals, e.g. }, {, select, case, etc.
+# - plaintext enclosed in ** ** are describing semantics in english and set notations.
 
-# TODO
+# Additional notes:
+# - Modules are defined sequentially (i.e. locally-scoped functions/closures are illegal)
+# - Modules can have identical names, but the loader only considers the first instance (others are ignored).
+# - This grammar is left-recursive: This is great for Bison, since it's LALR.
+#  -> if at some point this gets a hand-crafted parser, either refactor this grammar or use bottom-up parsing.
+# - This language does not use lexical scoping rules -> globally scoped identifiers have to be made visible in function scope with extrn.
+
+## PREPROCESSING:
+# Manifests can only be declared outside of functions (i.e. in global scope) and are immediately substituted.
+<manifest> ::= <identifier> = <manifest-text>
+
+<manifest-text> ::= **any arbitrary string of characters delimited by the first newline or comment delimiter '\'**
+
+<import-stmt> ::= %<file-path>
+
+<file-path> ::= **any arbitrary string of characters delimited by the first newline or comment delimiter '\'**
+
+
+## GRAMMAR: 
+<manifest> ::= <identifier> = <manifest-text>
+
+<eh_program> ::= <module>
+  | <eh_program> <module>
+
+<module> ::= <external>
+  | <function>
+
+
+
+# <external> => "global scope"; the extern keyword is for referring to foreign identifiers in function scope.
+
+<external> ::= <identifier> <initial-value> ;       # If an initial value follows an external identifier, the identifier is set to the value.
+  | <identifier> { <external-size> } <initial-string> ;      # Strings are byte-addressed, { } are for byte-indexing
+  | <identifier> [ <external-size> ] <initial-list> ;        # Lists are word-addressed, [ ] are for word-indexing
+  # See section 8.1, p. 17 for extern semantics
+
+<external-size> ::= <null>          # Global arrays are sized to max(size + 1, number of elements in the list)
+  | <constant-expr>
+
+<initial-value> ::= <null>
+  | <constant-expr>
+  | <identifier>
+
+<initial-string> ::= <null>
+  | <string-constant>
+
+<initial-list> ::= <null>
+  | <list>
+
+<list> ::= <constant-expr>
+  | <identifier>
+  | <string-constant>
+  | [ <list> ]
+  | <list>, <list>            # This last prodction is a little strange, since it implies  NULL, <list> is legal
+  # Per the semantics on p.17, NULL, <list> is assumed to be interpreted as "0, <list>" with implicit zeros.
+  # For example: A , 20, "data", , ;
+      - would be interpreted as A being a pointer to a list of 5 words: A = {0, 20, &"data", 0, 0};
+      - string-constants are to be treated as pointers.
+      - char-contstants (part of constants) are assumed to be their ascii value.
+
+<function> ::= <identifier> ( <list-of-args> ) <statement>
+
+<list-of-args> ::= <null>
+  | ?                             # This is not abundantly clear, but I think is meant to indicate "variadic list of args"
+  | <formal-arg-list>
+
+# NOTE: .Nargs() is a stdlib function that returns the number of arguments actually supplied to the function
+# NOTE: .Arg(n) is a stdlib function that should return the nth argument supplied to the function (or null)
+# These are both to support variadics/ < n args passed to fn.
+
+<formal-arg-list> ::= <identifier>
+  | <formal-arg-list>, <identifier>
+
+  # NOTE: in function calls, the caller is permitted to supply m < n number of arguments to the function (with n params).
+
+<statement> ::= <simple-stmt> ;
+  | { <statement-list> }            # Block scope
+  | <alternative-stmt>              # Control flow: If/Select (switching)
+  | <iterative-stmt>                # Loops
+  | <label> : <statement>           # Named statements (for jumping)
+  |  ;                              # This is assumed to be an empty statement.
+
+<statement-list> ::= <statement>
+  | <statement-list> <statement>
+
+<simple-stmt> ::= <decl-stmt>
+  | <transfer-stmt>                   # Jump statements
+  | <interrupt-control-stmt>          # Disable/enable interrupts
+  | <twit-stmt>                       # Twit statements are for inline assembly
+
+# Variable Declarations
+<decl-stmt> ::= <auto-stmt>           # automatic (local-scope) statements.
+  | <extrn-stmt>                      # External (foreign / global) identifiers.
+
+<auto-statement> ::= auto <auto-defns-list>
+
+<auto-defns-list> ::= <auto-defn>
+  | <auto-defns-list>, <auto-defn>
+
+<auto-defn> ::= <identifier>
+  | <identifier> [ <auto-size> ]                   # Word addressing
+  | <identifier> { <auto-size> }                   # Byte addressing
+
+<auto-size> ::= <constant>                         # Automatic variables must have a size and cannot be inferred statically
+    # Their value is a pointer set at runtime and the pointer points to an area of size + 1 bytes from the runtime stack.
+
+<extrn-stmt> ::= extrn <extrn-list>
+
+<extrn-list> ::= <identifier>
+  | <extrns-list>, <identifier>
+
+<transfr-stmt> ::= <goto-stmt>
+  | <next-stmt>
+  | <break-stmt>
+  | <return-stmt>
+
+<goto-stmt> ::= goto <label>                    # Label is limited to function-scope and it must be defined.
+  # i.e. It is not possible to jump to an arbitrary location with a given label.
+
+<next-stmt> ::= next                            # Skips to the next iteration in a loop (i.e. "continue")
+<break-stmt> ::= break                          # Terminates iteration
+  # It is not possible to break to a label in this language -> this sort of behavior is achieved by goto
+
+<interrupt-control-stmt> ::= enable             # Enables interrupts 
+  | disable                                     # Disables interrupts 
+
+  # In effect, these should set the target hardware's internal mask register accordingly (if it exists).
+  # All statements in-between an enable/disable are interruptible.
+  # These keywords should be avoided unless absolutely required (e.g. realtime/operating systems)
+
+## INLINE ASSEMBLY: 
+# As of this moment, the compiler will not do any inline assembly validation
+# It is assumed that users will correctly follow llvm inline assembly
+# i.e. 
+
+<twit-stmt> ::= twit(<twit-defn>)              # Allows insertion of machine asm
+  # twit-defn is Completely implementation dependent
+  # For this implementation, it will follow C/C++ style asm blocks
+  # SEE: https://wiki.osdev.org/Inline_Assembly
+
+<twit-defn> ::= <asm-template> : <output-operands> : <input-operands> : <clobbered-registers>
+
+<asm-template> ::= <asm-stmt>
+  | <asm-template> <asm-stmt>
+
+<asm-stmt> ::= " <asm> "                  # <asm> is the inserted target assembly, eg. movl %%eax, %%ebx
+
+# NOTE: named registers need to be escaped with % in the asm, otherwise refer to by enumerating, eg. %0, %1
+
+<output-operands> ::= <null>
+  | <out-op>                              # For constraint binding
+
+<out-op> ::= <out-con>
+  | <out-op>, <out-con>
+
+<out-con> :: = <out-op-const> ( <identifier> )
+
+<out-op-const> ::= " llvm operand constraint "
+
+# e.g. auto res; "=r"(res)  -> r is a "general purpose register"
+# SEE: https://llvm.org/docs/LangRef.html#inline-assembler-expressions
+
+
+<input-operands> ::= <null>
+  | <in-op> 
+
+<in-op> ::= <in-con>
+  | <in-op>, <in-con>
+
+<in-con> ::= <in-op-const> ( <identifier> )
+
+<in-op-const> ::= " llvm operand constraint "
+
+
+# e.g. auto rng = 4;  "movl %0, %%eax" :  : "r"(rng) ... <- sets the first register chosen, %0, to rng => 4, a perfectly random number.
+# Note: this is a silly example-> eax should just be mapped directly instead of clobbered, but you get the idea.
+# SEE: https://llvm.org/docs/LangRef.html#inline-assembler-expressions
+
+<clobbered-registers> ::= <null>
+  | <clob-reg>
+
+<clob-reg> ::= <clob-con>
+  | <clob-reg>, <clob-con>
+
+<clob-con> ::= " llvm clobber constraint "
+
+# NOTE: register clobbering can -only- use explicit register constraints, (with one memory exception).
+# Syntax is ~{register name}
+# SEE: https://llvm.org/docs/LangRef.html#clobber-constraints
+
+
+<alternative-stmt> ::= <if-stmt>
+  | <select-stmt>
+
+<if-stmt> ::= if ( <value> ) <true-stmt>
+  | if ( <value> ) <true-stmt> else <false-stmt>
+
+<true-stmt> ::= <statement>
+<false-statemet> ::= <statement>
+
+# else-if is just a new if-stmt following else.
+# A <false-stmt> is always associated with the first immediately preceeding <if-stmt> that has no <false-stmt>
+
+<select-stmt> ::= <string-select-stmt>
+  | <word-select-stmt>
+
+# String literal matching -> is a shorthand for and if-else block of: .Equal( <value>, case str)...
+# <value> has to evaluate to a string here.
+
+<string-select-stmt> ::= select { <value> } { <str-case-stmt-list> }
+
+<str-case-stmt-list> ::= <str-case-stmt>
+  | <str-case-stmt-list> <str-case-stmt>
+
+<str-case-stmt> ::= <s-label> : <statement>
+  | <s-label> : <str-case-stmt>                  # Implicit case matching fall-through.
+
+<s-label> ::= case <string-constant>
+  | default
+
+# <value> has to evaluate to a word here, and that word is assumed to be a signed integer.
+# Character literals are ascii and are thus signed integers.
+<word-select-stmt> ::= select ( <value> ) { <word-case-stmt-list> }  # Note the ( <value> ) for words vs strings.
+
+<word-case-stmt-list> ::= <word-case-stmt>
+  | <word-case-stmt-list> <word-case-stmt>
+
+<word-case-stmt> ::= <w-label> : <statement>
+  | <w-label> : <word-case-stmt>                 # Implicit case matching fall-through
+
+<w-label> : case <constant>
+  | case <relational-op> <constant>             # Relational ops are shorthands for a range of Min/MaxInteger to <constant> (+-1 if exclusive)
+  | case <constant> :: <constant>               # INCLUSIVE range: c1 <= <value>  <= c2
+  | default
+
+<relational-op> ::= < 
+  | <=
+  | >
+  | >=
+
+<iterative-stmt> ::= <repeat-stmt>
+  | <while-stmt>
+  | <for-stmt>
+
+<repeat-stmt> ::= repeat <statement>           # A basic infinite loop -> should be manually broken.
+<while-stmt> ::= while ( <value> ) <statement>
+<for-stmt> ::= for ( <expr-init> ; <expr-test> ; <expr-incr> ) <statement>
+
+<expr-init> ::= <null>                      # Initialize induction variables.
+  | <value>
+
+<expr-test> ::= <value>                     # Induction upper bound condition
+<expr-incr> ::= <null>                      # Iteration post-increment
+  | <value>
+
+# <value> <=> rvalue semantics, i.e. anything that can be evaluated.
+# These are listed in order of precedence.
+# Use parentheses to indicate highest precedence.
+<value> ::=  ( <value> )
+  | <lvalue>
+  | <byte-name>                                 # Byte indexing of a string.
+  | <identifier> ( <arg-list> )                 # See section: 7.6.6  -> this is functionally equivalent to an rvalue identifier for fncalls
+  | <lvalue> <inc-dec>
+  | <string-constant>                           # i.e. a string-literal
+  | <inc-dec> <lvalue>                          #Pre/post-increment operations
+  | & <lvalue>                                  # Address operator
+  | <unary-op> <value> 
+  | <value> <binary-op> <value>
+  | <value> ? <value> : <value>                 # See section: 7.6.5
+  | <lvalue> <assign> <value>
+  | <byte-name> = <value>                       # Byte-assignment (string-characters) only allow assignment (see: sec. 6, 7.5)
+  | <constant-token>                            # i.e. numeric/evaluated constant constant
+
+<inc-dec> ::= ++                                # Pre/post-increment behave like they do in B and C.
+  | --
+
+<unary-op> ::= -                                # Negation
+  | !                                           # Logical negation (0 if its operand is nonzero, otherwise 1)
+  | ~                                           # Bitwise negation (logical one's complement, equivalent to 0xFFFF... ^ Operand)
+
+# Listed in order of precedence.
+<binary-op> ::= &                               # Bitwise AND
+  | |                                           # Bitwise OR
+  | ^                                           # Bitwise XOR
+  | <<                                          # Logical shift left
+  | >>                                          # Logical shift right (no sign extension).
+  | *                                           # Multiplication
+  | /                                           # Division
+  | %                                           # (non-Euclidean) Remainder / modulo
+  | +                                           # Addition
+  | -                                           # Subtraction
+  | ==                                          # Equality
+  | !=                                          # Inequality
+  | <                                           # Arithmetic less-than
+  | >                                           # Arithmetic greater-than
+  | <=                                          # Arithmetic leq
+  | >=                                          # Arithmetic geq
+  | &&                                          # Logical AND (1 if both lhs/rhs are nonzero)
+  | ||                                          # Logical OR (1 if either (or both) lhs/rhs are nonzero)
+
+# Augmented assignment is equivalent to lvalue = lvalue op rvalue
+# NOTE: there are no augmented asignments for logical operations; they are all bitwise.
+# x { y } += 1 and similar are all illegal, see sec: 7.5, p. 13; this has been explicitly written out in the above grammar.
+<assign> ::= =                                  # Normal/byte assignment
+  | +=
+  | -=
+  | *=
+  | >>=
+  | <<=
+  | &=
+  | ^=
+  | |=
+
+
+
+<lvalue> ::= <identifier>
+  | * <value>                                   # Dereference operator -> value has to evaluate to some sort of identifier + offset.
+  | <value> [ <value> ]                         # Word indexing -> implicit auto dereference.
+
+<byte-name> ::= <value> { <value> }             # Byte indexing -> implicit auto dereference, only for strings.
+
+<arg-list> ::= <null>
+  | <non-null-arg-list>
+
+<non-null-arg-list> ::= <value>
+  | <non-null-arg-list>, <value>
+
+# This will not be implemented as written -> this is just for completeness' sake
+# Section 5 refers specifically to how identifiers and constants work.
+# Further references to "constants", eg. section 7, 8 imply constants are numeric/evaluated numeric expressions,
+# The language specification explicitly states that very little semantic analysis/enforcement is performed;
+# it's up to the programmer to write a correct program.
+<constant> ::= <constant-expr>
+  | <string-constant>
+
+# Constant expressiosn
+<constant-expr> ::= <unary-op> <constant-token>
+  | <constant-token> <binary-op> <constant-token>
+  | <constant-token>
+
+<constant-token> ::= <octal-constant>
+  | <decimal-constant>
+  | <hex-constant>
+  | <byte-constant>                             # Technically for strings only/byte-names, but can just be interpreted as ascii values.
+# | ( <constant-expr> )                         # This is defined in the specification, but creates ambiguity with <value>/rvalue
+
+<octal-constant> ::= 0                                    # i.e. a leading 0 indicates the number is interpreted as octal.
+  | <octal-constant> <octal-digit>
+
+<hex-constant> ::= $ <hex-digit>                          # i.e. prefix a number with $ to indicate hex.
+  | <hex-constant> <hex-digit>
+
+
+<byte-constant> ::= ' <character-element> '
+
+<character-element> ::= <escaped-character>
+  | <printable-ASCII>
+
+<string-element> ::= <null>
+  | <string-element> <character-element>
+
+# NOTE: string-constants, and strings in general must be defined on one line.
+<string-constant> ::= " <string-element> "
+
+
+# NOTE: Identifiers are strictly limited to 32 characters in length
+# Eh is not case-sensitive: apple == APPLE == aPpLe when it comes to identifiers.
+
+<identifier> ::= <alpha-character>
+  | <identifier> <alphanum-character>               # **Eh is whitespace agnostic; this is equivalent to saying a string of alnum chars.
+
+  # identifiers starting with '.' are typically used for system functions and identifiers in the Thoth operating system.
+  # A subset of these are included in the stdlib.
+  # Historically, users were discouraged from starting identifiers with '.', and are still discouraged from doing so
+  ## The planned stdlib will do its best to offer that which is described in the Thoth specification:
+    ## These functions all have the syntax .Identifier(...)
+
+<alphanum-character> ::= <alpha-character>
+  | <digit>
+
+
+<null> ::= **the empty set**
+<digit> ::= **{0,...,9}**
+<non-zero-digit> ::= **{1,.., 9}**
+<octal-digit> ::= **{0,...,7}**
+<hex-digit> ::= **{0,..,9, a, b, c, d, e, f, A, B, C, D, E, F}**       # Case insensitive.
+<letter> ::= **{a-z, A-Z}**
+<printable-ASCII> ::= **{all printable ascii, except '*' }**
+<newline> ::= **{the newline character}**
+<alpha-character> ::= **the union of <letter> and { '.', '_' }**
+
+<escaped-character> ::= **{
+  *0,     # The null character, also indicates the end of a string.
+  *b,     # backspace
+  *e,     # end of transmission, i.e. EOF
+  *f,     # form feed
+  *n,     # newline
+  *r,     # carriage return
+  *l,     # line feed
+  *t,     # tab
+  **,     # asterisk
+  *#ooo,  # octal literal
+  *$hh    #hex literal
+  }**
+
+
+### Precedence for operators (decreasing):
+  1. ++ and -- postfix, word/byte indexing, function calls.
+  2. ++ and -- prefix, -, !, ~, &, *, ! (all unary operators)
+  3. <<, >>, &, ^, | (bitwise)
+  4. *, /, % (binary Multiplication)
+  5. +, - (binary addition)
+  6. ==, !=, <, <=, >, >= (relational)
+  7. && 
+  8. ||
+  9. ?
+  10. Assignment operations.
+
+
+### Operators of equal precedence evaluate and bind left to right.
+### Assignment and indexing operators evaluate and bind right to left.
+
+# Comments
+
+<comment> := \ *any number of non newline characters* <newline>
+
+ ## Anything after a \ will be skipped over during parsing
+ ## A \ that terminates a line of code to add additional information is called a remark.
+
+# Keywords
+
+auto break case default disable else enable extrn for goto if next return select while

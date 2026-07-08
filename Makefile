@@ -13,7 +13,10 @@ all: ehlang stdlib
 .PHONY: install
 install: all
 	install -m 557 $(BUILD)/ehlang $(BINDIR)/ehlang
+	# TODO: Figure out how the stdlib is going to work.
 	# install $(BUILD)/libeh.a $(LIBDIR)/libeh.a
+
+# TODO: Preprocessor stuff -> Eh supports manifests and includes
 
 # It's been a while since I've made a makefile, these are just so that I don't remember
 # having to re-look up what I've done here.
