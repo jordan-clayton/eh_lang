@@ -18,6 +18,14 @@ install: all
 
 # TODO: Preprocessor stuff -> Eh supports manifests and includes
 
+pp_parser.cpp: pp_parser.y
+	bison -d -o $(SRC)/$@ $^
+
+pp_parser.hpp: pp_parser.cpp
+
+pp_lexer.cpp: pp_lexer.l pp_parser.hpp
+	lex -o $(SRC)/$@ $^
+
 # It's been a while since I've made a makefile, these are just so that I don't remember
 # having to re-look up what I've done here.
 # NTS: $@ = automatic variable for "program name"
@@ -30,7 +38,7 @@ parser.hpp: parser.cpp
 lexer.cpp: lexer.l parser.hpp
 	lex -o $(SRC)/$@ $^
 
-ehlang: parser.cpp lexer.cpp main.cpp $(BUILD)
+ehlang: pp_parser.cpp pp_lexer.cpp parser.cpp lexer.cpp main.cpp $(BUILD)
 	$(CXX) $(LD_FLAGS) $(CFLAGS) -o $(BUILD)/$@ $(SRC)/*.cpp
 
 # The plan here is to compile the eh stdlib using the eh compiler
