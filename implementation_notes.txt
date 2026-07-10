@@ -1,0 +1,82 @@
+# Some tricky-sticky bits about the language that need extra care:
+
+# Arguments and stdlib:
+- .Nargs() is a "stdlib" function that returns the number of arguments passed to a function
+- .Arg(n) returns the nth (from 0) argument passed to the function
+
+It is assumed per the semantics and specification that all calls made by the programmer to
+.Arg(n) are sufficiently checked such that it's not accessing out of bounds
+  -- instead of returning null, I think this should be treated as a "program is incorrect" sort of deal
+     and should result in a segmentation fault (i.e. don't handle this in the language).
+
+I think the most reasonable way to approach this problem/archaic crustiness is to treat both
+.Arg(n) and .Nargs() as pseudo-functions.
+
+Since all functions -technically- have a varying number of arguments passed, even when not explicitly
+denoted with func(?) definitions, the easiest solution here is to inject two hidden parameters:
+- count: the number of arguments supplied to this function.
+- args: a pointer to the start of the stack frame
+  - I'm not sure whether this should be + 2 words (since count and args are being injected) to the pointer
+  - or: that the .Arg(n) should result in a load + 2 kind of operation.
+  Easiest I think is probably to supply the args pointer as pre-incremented.
+
+When these pseudo args are encountered in the grammar parsing, do an explicit check for them.
+If it's a call to .Nargs(), replace it with an ASTNumber with the value "count"
+If it's a call to .Arg(n), replace it with... however I'm handling a dereference in the AST.
+  n is counted from zero--it should also add + 2 (* size of word), 
+  so a total offset of n + 2
+
+Base pointer is the "args" parameter.
+
+In LLVM this is a builder call to:  
+  addr = builder.CreateGEP(type(i32/64), base_pointer, offset) // Get element pointer
+then: 
+value = builder.CreateLoad(type(i32/64), addr)
+
+## Manifests
+This is, most likely, handled best by a preprocessor.
+But, since Eh only has two datatypes this -could- theoretically be treated like an arbitrary global variable.
+It would break the semantics of a macro #define, so this is undesirable for people weird enough to use
+this language enough to abuse manifests.
+
+The proper solution is to look into preprocessing.
+
+- Or, should it be feasible -> include a nonterminal for manifests just below the start symbol:
+  (eg. at <module>) 
+
+  - It shouldn't be ambiguous to add the manifest grammar production, so it's worth a shot
+  to try and handle it with an additional symbol table (of type string, token vector) in the parser.
+  - Look into flex reference material about yy_push_buffer_state() (and yy_scan_string("literal string tokens")/bytes();
+
+
+
+## Imports
+Eh uses extern semantics for linking, and % for importing object code into the file.
+I'm not quite sure how to handle this sensibly yet.
+- One approach is to collect the filenames into a vector and just run the compiler over them
+  as though they were passed in via cli
+
+- Another approach is to bring all files into memory and text-replace all import statements with the program source code
+  - To my knowledge, this is what gcc does? It might actually just modify the token stream--I'm not quite sure.
+  - It also spits out #line linenum line-directives which can be fed into bison.
+  - see: https://gcc.gnu.org/onlinedocs/cpp/Line-Control.html
+  - and: https://stackoverflow.com/questions/70599346/how-does-gcc-clang-buffer-preprocessed-code
+  - also: above, the flex scanner can be hijacked and arbitrary strings/bytes can be pushed onto the stack;
+    - this might be the easiest way to implement importing.
+
+- Or, use a temporary intermediate file and rewrite into it before re-parsing as program code.
+  - This might be best as an exposed option, eg -E src_file -o out_file.i
+  or -save-temps tack args a la gcc.
+  
+
+## Types (This is less so much a "sticky" bit and more of a "remember to do this" bit):
+- There's only two types: string and word. Words can be pointers, it doesn't matter.
+  - For strings, when returned, I -believe- the semantics are to instead return a pointer to the string.
+  - There's a lot of responsibility put on the programmer to write a correct program -- if they return a string that lives
+    on the function call stack, they'll get UB as god intended.
+
+  - Literals should be emplaced in the data section--somehow, look up how to do that.
+  - The Symbol Table should probably differentiate between whether the return type is a 
+    string or not and respond accordingly.
+  - However, it may not be that complicated--and possibly something which was expected of the programmer anyway
+  - TODO: Research this; there are some code fragments in the Thoth manual.

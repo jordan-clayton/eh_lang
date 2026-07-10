@@ -14,6 +14,7 @@
 
 ## PREPROCESSING:
 # Manifests can only be declared outside of functions (i.e. in global scope) and are immediately substituted.
+# At the moment these are not handled.
 <manifest> ::= <identifier> = <manifest-text>
 
 <manifest-text> ::= **any arbitrary string of characters delimited by the first newline or comment delimiter '\'**
@@ -24,7 +25,6 @@
 
 
 ## GRAMMAR: 
-<manifest> ::= <identifier> = <manifest-text>
 
 <eh_program> ::= <module>
   | <eh_program> <module>
@@ -128,8 +128,12 @@
 <break-stmt> ::= break                          # Terminates iteration
   # It is not possible to break to a label in this language -> this sort of behavior is achieved by goto
 
+<return-stmt> ::= return                       # TODO: fill this out proper; I forgot return statements when recording the spec.
+  | return <retval>
+
 <interrupt-control-stmt> ::= enable             # Enables interrupts 
   | disable                                     # Disables interrupts 
+
 
   # In effect, these should set the target hardware's internal mask register accordingly (if it exists).
   # All statements in-between an enable/disable are interruptible.
@@ -162,7 +166,7 @@
 
 <out-con> :: = <out-op-const> ( <identifier> )
 
-<out-op-const> ::= " llvm operand constraint "
+<out-op-const> ::= " llvm operand constraint " (i.e. <string-constant>)
 
 # e.g. auto res; "=r"(res)  -> r is a "general purpose register"
 # SEE: https://llvm.org/docs/LangRef.html#inline-assembler-expressions
@@ -176,7 +180,7 @@
 
 <in-con> ::= <in-op-const> ( <identifier> )
 
-<in-op-const> ::= " llvm operand constraint "
+<in-op-const> ::= " llvm operand constraint "  (i.e. <string-constant>)
 
 
 # e.g. auto rng = 4;  "movl %0, %%eax" :  : "r"(rng) ... <- sets the first register chosen, %0, to rng => 4, a perfectly random number.
@@ -189,7 +193,7 @@
 <clob-reg> ::= <clob-con>
   | <clob-reg>, <clob-con>
 
-<clob-con> ::= " llvm clobber constraint "
+<clob-con> ::= " llvm clobber constraint " (i.e. <string-constant>)
 
 # NOTE: register clobbering can -only- use explicit register constraints, (with one memory exception).
 # Syntax is ~{register name}
@@ -211,7 +215,7 @@
 <select-stmt> ::= <string-select-stmt>
   | <word-select-stmt>
 
-# String literal matching -> is a shorthand for and if-else block of: .Equal( <value>, case str)...
+# String literal matching -> is semantically a shorthand for and if-else block of: .Equal( <value>, case str)...
 # <value> has to evaluate to a string here.
 
 <string-select-stmt> ::= select { <value> } { <str-case-stmt-list> }
@@ -274,7 +278,7 @@
   | <unary-op> <value> 
   | <value> <binary-op> <value>
   | <value> ? <value> : <value>                 # See section: 7.6.5
-  | <lvalue> <assign> <value>
+  | <lvalue> <assign> <value>                    
   | <byte-name> = <value>                       # Byte-assignment (string-characters) only allow assignment (see: sec. 6, 7.5)
   | <constant-token>                            # i.e. numeric/evaluated constant constant
 

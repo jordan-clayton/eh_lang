@@ -1,8 +1,6 @@
 #include "compiler_context.hpp"
 #include <string>
 
-static const auto DEFAULT_OUTFILENAME = "a.out";
-
 std::ostream &operator<<(std::ostream &out, OptimizationLevel const &level) {
   switch (level) {
   case OptimizationLevel::Zero:
@@ -83,12 +81,11 @@ CompilerContext::CompilerContext(int argc, char **argv) {
     }
   }
 
-  // If there was no output filename provided, add the default outfile name
-  if (m_output_file_name.empty()) {
-    m_output_file_name = std::string(DEFAULT_OUTFILENAME);
-  }
-
   // The initialization is considered successfull if there's at least one input
   // file.
   m_init_success = !m_input_files.empty();
+  // --and-- there's only one of: emit assembly/emit_asm/dump_tree if they're
+  // set.
+  m_init_success &= (m_emit_llvm ^ m_emit_asm ^ m_dump_ast) ||
+                    (!m_emit_llvm && !m_emit_asm && !m_dump_ast);
 }

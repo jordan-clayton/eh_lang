@@ -6,6 +6,8 @@ CFLAGS+=-g
 
 BINDIR=usr/local/bin
 LIBDIR=usr/local/lib
+# llvm configuration flags.
+LLVM=`llvm-config --cxxflags --ldflags --system-libs --libs-all`
 
 .PHONY: all
 all: ehlang stdlib
@@ -13,18 +15,19 @@ all: ehlang stdlib
 .PHONY: install
 install: all
 	install -m 557 $(BUILD)/ehlang $(BINDIR)/ehlang
-	# TODO: Figure out how the stdlib is going to work.
+	# TODO: Figure out how the stdlib is going to work -> windows dlls? etc.
 	# install $(BUILD)/libeh.a $(LIBDIR)/libeh.a
 
 # TODO: Preprocessor stuff -> Eh supports manifests and includes
+# The files exist but won't be implemented until the rest of the language is
+# up and running first.
+# pp_parser.cpp: pp_parser.y
+# 	bison -d -o $(SRC)/$@ $^
 
-pp_parser.cpp: pp_parser.y
-	bison -d -o $(SRC)/$@ $^
+# pp_parser.hpp: pp_parser.cpp
 
-pp_parser.hpp: pp_parser.cpp
-
-pp_lexer.cpp: pp_lexer.l pp_parser.hpp
-	lex -o $(SRC)/$@ $^
+# pp_lexer.cpp: pp_lexer.l pp_parser.hpp
+# 	lex -o $(SRC)/$@ $^
 
 # It's been a while since I've made a makefile, these are just so that I don't remember
 # having to re-look up what I've done here.
@@ -38,8 +41,8 @@ parser.hpp: parser.cpp
 lexer.cpp: lexer.l parser.hpp
 	lex -o $(SRC)/$@ $^
 
-ehlang: pp_parser.cpp pp_lexer.cpp parser.cpp lexer.cpp main.cpp $(BUILD)
-	$(CXX) $(LD_FLAGS) $(CFLAGS) -o $(BUILD)/$@ $(SRC)/*.cpp
+ehlang: parser.cpp lexer.cpp main.cpp $(BUILD) # pp_parser.cpp pp_lexer.cpp
+	$(CXX) $(LLVM) $(LD_FLAGS) $(CFLAGS) -o $(BUILD)/$@ $(SRC)/*.cpp
 
 # The plan here is to compile the eh stdlib using the eh compiler
 # This may change, and may instead link with libc.

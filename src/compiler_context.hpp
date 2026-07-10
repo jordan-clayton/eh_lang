@@ -7,6 +7,7 @@ enum class OptimizationLevel { Zero, One, Two, Three, S, Z };
 // See compiler_context.cpp for implementation.
 std::ostream &operator<<(std::ostream &out, OptimizationLevel const &level);
 
+// TODO: expose a -c for "don't link, output .o only"
 class CompilerContext {
   // Sentinel value -> ideally would prefer this to be a result monad, but this
   // will do the same thing more quickly than I can look into std::result.
@@ -39,6 +40,10 @@ public:
   // called.
   std::string_view output_file_name_view() const {
     return std::string_view{m_output_file_name};
+  }
+
+  auto output_file_name() const & -> const std::string & {
+    return m_output_file_name;
   }
 
   auto input_files() const & -> const std::vector<std::string> & {
