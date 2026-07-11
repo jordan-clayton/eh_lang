@@ -330,6 +330,8 @@
 
 <byte-name> ::= <value> { <value> }             # Byte indexing -> implicit auto dereference, only for strings.
 
+# NOTE: byte name explicitly assumes that value here resolves to a pointer (sec. 6, p. 8).
+
 <arg-list> ::= <null>
   | <non-null-arg-list>
 

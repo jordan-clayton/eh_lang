@@ -1,20 +1,34 @@
 #pragma once
+#include "ast_types.hpp"
+#include <llvm/IR/Value.h>
 #include <memory>
 #include <string>
 #include <vector>
+
+using LLVMValue = llvm::Value;
+
+// TODO: until the implementation is known to be correct and can compile
+// a correctly written eh_program, the codegen should
+// explicitly assert invariants littered through these class definitions.
+// Most errors -should- be correctly caught during parsing,
+// and if this is demonstrated to be true, then the assertions can be removed.
 
 // NOTE: for codegen -> if storing token literals (likely a good idea for
 // binops/relational ops) Include "parser.hpp"
 // After bison generates the parser, the token-integer mappings will be
 // generated and accessible.
 
-class ASTExpr;
-class ASTStatement;
-class ASTProgram;
-
 class AST {
+  // NOTE: this has to be initialized in the constructor.
+  ASTType m_ast_type;
+
 public:
+  AST() = delete;
+  // super has to be initialized with the type.
+  AST(ASTType ast_type) : m_ast_type{ast_type} {}
   virtual ~AST() {}
+
+  auto type() const & -> const ASTType & { return m_ast_type; }
   // TODO: llvm codegen stuff.
   // This could be done by visitor, but since this is exclusively for codegen,
   // I think it suffices to have a concrete interface method for codegen.
@@ -23,32 +37,39 @@ public:
   //  method.
   // - (I'm lukewarm on visitors as a pattern; I think it's perfectly cromulent
   //    to do it procedurally by methods and functions);
+  virtual LLVMValue *codegen() = 0;
 };
 
-// TODO:
-// Public Constructors
-// Finish Node definitions
-// TODO: reason about where it might be appropriate to have concrete types
-//  -> Most of the semantics are pretty much covered by the grammar itself
-//  -> but the additional type strictness may prove to be useful over upcasting
-//  to parent classes; I'm not sure yet.
+// (Basically anything that's an rvalue is an expr).
+class ASTExpr : public AST {
+  // These are just pass-through up the inheritance hierarchy.
+  // Is it difficult to just call AST{} in all concrete classes? No.
+  // Do I want to have to think about it? Also no.
+public:
+  ASTExpr() = delete;
+  ASTExpr(ASTType ast_type) : AST{ast_type} {};
+};
 
-class ASTProgram : public AST {};
+// (Control flow, declarations -- things that can create or lead to an lvalue,
+// basically).
+class ASTStatement : public AST {
+public:
+  ASTStatement() = delete;
+  ASTStatement(ASTType ast_type) : AST{ast_type} {};
+};
 
-class ASTExpr : public AST {};
-
-// I'm not sure whether
-class ASTStatement : public AST {};
-
-// FUNCTIONS
-
+// GLOBAL:
+// --> Top level "eh-program" nodes.
 // Function prototypes/defns.
-// I'm not sure whether a function prototype should be its own node.
+//
+//
+// FUNCTION DEFINITIONS:
 // NOTE: this needs to insert (at most) two hidden parameters (see below and in
 // notes) arg1: the the number of arguments passed to this function
 //
 // arg2: the
 // address of the first argument passed by the caller to this function.
+// (in a nutshell, some sort of notion of argc/argv)
 //
 // arg1 and arg2 should have special reserved names that are illegal
 // Or: that are at least 32 characters in length (illegal in eh).
@@ -90,27 +111,86 @@ class ASTStatement : public AST {};
 // (stack/data sectn/heap)
 //
 // - For words, the word is treated as an integer.
-class ASTFnDefn : public AST {
+// - When performing codegen, assume the function does not return
+//    - (use a flag to track whether it does or not)
+//    - If it doesn't, then return "undefined"
+class ASTFnDefn : public ASTStatement {
   std::string m_name;
-  // These should be names
   std::vector<std::unique_ptr<ASTExpr>> m_args;
   std::unique_ptr<ASTStatement> m_block;
+
+public:
+  ASTFnDefn(const std::string &name, std::vector<std::unique_ptr<ASTExpr>> args,
+            std::unique_ptr<ASTStatement> block)
+      : ASTStatement{ASTType::ASTFnDefn}, m_name{name}, m_args{args},
+        m_block{std::move(block)} {}
+
+  LLVMValue *codegen() override;
 };
 
-// EXPRESSIONS
-// Variable declarations.
-class ASTAuto : public ASTExpr {};
-class ASTExtern : public ASTExpr {};
+// VARIABLES:
+// These are for External declarations
+// - Since they are a compile-time declaration, these should be considered
+// statements.
+class ASTGlobalNumber : public ASTStatement {
+  // Identifier
+  std::string m_name;
+  // This can either be ASTNumber or ASTVariableExpr
+  // Anything else is an error.
+  std::unique_ptr<ASTExpr> m_initial_value;
+
+public:
+  ASTGlobalNumber(const std::string &name, std::unique_ptr<ASTExpr> init)
+      : ASTStatement{ASTType::ASTGlobalNumber}, m_name{name},
+        m_initial_value{std::move(init)} {}
+  LLVMValue *codegen() override;
+};
+
+class ASTGlobalArray : public ASTStatement {
+  std::string m_name;
+  // The size is going to be the greater of:
+  // m_initial_values.size() or m_size;
+  // m_size has to be updated accordingly.
+  size_t m_size;
+  std::vector<std::unique_ptr<ASTExpr>> m_initial_values;
+  // During codegen, this must allocate according to m_size
+  // Initial values can then be emplaced.
+public:
+  ASTGlobalArray(const std::string &name, size_t size,
+                 std::vector<std::unique_ptr<ASTExpr>> initial_values)
+      : ASTStatement{ASTType::ASTGlobalArray}, m_name{name}, m_size{size},
+        m_initial_values{std::move(initial_values)} {}
+  LLVMValue *codegen() override;
+};
+
+class ASTGlobalString : public ASTStatement {
+  std::string m_name;
+  size_t m_size;
+  // NOTE: this -has- to be a string-constant.
+  // Otherwise, there is an error.
+  std::unique_ptr<ASTExpr> m_initial_string;
+
+public:
+  ASTGlobalString(const std::string &name, size_t size,
+                  std::unique_ptr<ASTExpr> initial_string)
+      : ASTStatement{ASTType::ASTGlobalString}, m_name{name}, m_size{size},
+        m_initial_string{std::move(initial_string)} {}
+  LLVMValue *codegen() override;
+};
 
 // This is a load for an auto/extern variable
 // These should also work for globals.
-class ASTVariableExpr : public ASTExpr {};
+// *** NTS, TRACK POINTERS WHEN PARSING
+//     ** Use additional tables.
+//     ** It's going to be much trickier if this information is
+//        stored in the AST.
+class ASTVariableExpr : public ASTExpr {
+  std::string m_name;
 
-// TODO: add the binops from the grammar
-// Perhaps move this closer to the parser.
-// Or just use a Token literal/integer.
-enum class Binop {
-
+public:
+  ASTVariableExpr(const std::string &name)
+      : ASTExpr{ASTType::ASTVariableExpr}, m_name{name} {}
+  LLVMValue *codegen() override;
 };
 
 // I think it's probably fine to just switch internally on the operation.
@@ -118,10 +198,105 @@ enum class Binop {
 // --> assignment can be part of this, as with augmented assignment.
 // it just needs to be handled internally
 // -> see kaleidoscope pt 7.
-class ASTBinop : public ASTExpr {};
+class ASTBinop : public ASTExpr {
+  int m_op;
+  std::unique_ptr<ASTExpr> m_lhs, m_rhs;
+
+public:
+  ASTBinop(int op, std::unique_ptr<ASTExpr> lhs, std::unique_ptr<ASTExpr> rhs)
+      : ASTExpr{ASTType::ASTBinop}, m_op{op}, m_lhs{std::move(lhs)},
+        m_rhs{std::move(rhs)} {}
+  LLVMValue *codegen() override;
+};
 
 // Pre/postinc -> perhaps these may be best handled as separate AST nodes...
-class ASTUnaryop : public ASTExpr {};
+class ASTUnaryop : public ASTExpr {
+  int m_op;
+  std::unique_ptr<ASTExpr> m_expr;
+
+  ASTUnaryop(int op, std::unique_ptr<ASTExpr> expr)
+      : ASTExpr{ASTType::ASTUnaryop}, m_op{op}, m_expr{std::move(expr)} {}
+  LLVMValue *codegen() override;
+};
+
+// NOTE: This may be condensed into a single ASTDeref, depending on how easy it
+// is to express pointer arithmetic with LLVM's IRBuilder.
+//
+// NOTE TWICE: These are explicitly for ARRAY/BYTE INDEXING, and not the
+// dereferencing operator *identifier -> they will lower down to very similar if
+// not identical code, but array references are more like a binop with extra
+// jazz.
+// -> Further NOTE: I'm not 100% sure if it'll be an issue, but it might be
+// difficult to determine
+//    which of the m_lhs/m_rhs is the base pointer.
+//
+// -> TODO: note in the documentation that at least -one- of the two
+//    arguments -must- be an absolute pointer.
+//
+// -> the typeless semantics make this... difficult, since there's nothing
+//    in the grammar or the semantics that explicitly forbid swapping between
+//    words as signed integers, or words as signed pointers
+//    -- since they are just words -- and the spec places responsibility on
+//    -- the programmer to write a correct program, I'm not sure how to approach
+//    So, in-essence, I don't quite know whether it's possible to actually
+//    know this without a dynamic metadata stack.
+//    I am unsure.
+//
+// * HOWEVER * it is such that the semantics explicitly say -how- to implement
+//   arrays and strings, and that their form should -be- a pointer.
+//
+// - I think a reasonable assumption to make here is to add a small amount of
+//   metadata.
+//   If pointer information is known at compile time, add it to the symbol
+//   table.
+//
+//   --> it has to be known whether the symbol is an identifier to pre-look up
+//       metadata added to the symbol table, which is a chicken-and-egg problem.
+//
+//   --> Tracking identifiers during parse time could alleviate the problem,
+//       but again, inheritance hierarchies hide that information
+//
+//   --> interrogating type information at runtime with typeid/casting is
+//       probably not particularly smart, since it's extremely expensive.
+//
+//    --> Polymorphism is extremely cheap and OOP-y. Consider a virtual methoda
+//    --> But most cheap is to treat the inheritance hierarchy like a tagged
+//        union (i.e. how this would be done in Rust or C),
+//        an enumeration identifier in the base class is going to be (nearly)
+//        free.
+//        (TODO: once all concrete AST nodes are added, create the enum.
+//
+//    --> On amgibuous semantics (i.e. Both are integers), I think the most
+//        reasonable thing to do here is to treat the lhs as the pointer.
+//        -- Since the stdlib has a notion of "malloc",
+//           and the plan is to also link with libc (so, also actual malloc),
+//           there needs to be either be some notion of type inference (for
+//           pointers), or the user is expected adhere to proper use (as is
+//           explicitly mentioned in reference material).
+//
+//        -- There -is- a way to know whether a "pointer" is being returned
+//           from a function:
+//           return ( value ) -> value can be somewhat interrogated.
+//
+//           If it's:
+//            - ASTStringConst it's a pointer to a static string value.
+//
+//            - ASTVariableExpr and ASTVariable is known to be a pointer
+//
+//              (This will be a segfault if ASTVariable points to a local stack
+//              frame).
+//
+//            - ASTUnaryOp and the Unary op is &
+//              (This will most likely always be a segfault);
+//           Then it is a pointer.
+//
+//    ---> *** This should probably just be kept track of during parsing/codegen
+//         *** (most likely codegen)
+//             (i.e. follow the NamedValues -> when it gets cleared/stack
+//              pushed, do the same for an AutoPtrs table)
+//         *** Keep an additional dynamic table like the one for AutoVars
+//         *** As well as one for ExternVars.
+//
 // This is also a load, but has to getElementPtr due to it possibly having
 // an offset.
 //
@@ -132,12 +307,41 @@ class ASTUnaryop : public ASTExpr {};
 // Since X[Y] = Y[X] per the language semantics, some amount of lookup in the
 // symbol table has to be done.
 //
-// Whichever is the array has to be the base pointer to getElementPtr.
+// Whichever is the pointer has to be the base pointer to
+// getElementPtr.
 class ASTWordDeref : public ASTExpr {
   std::unique_ptr<ASTExpr> m_rhs, m_lhs;
+
+public:
+  ASTWordDeref(std::unique_ptr<ASTExpr> lhs, std::unique_ptr<ASTExpr> rhs)
+      : ASTExpr{ASTType::ASTWordDeref}, m_lhs{std::move(lhs)},
+        m_rhs{std::move(rhs)} {}
+  LLVMValue *codegen() override;
 };
+
+// This does not have the commutativity semantics of a Word Deref
+// and machines are byte-addressable.
+// -since- most of all machines -are- byte addressable,
+// this doesn't actually need to do any pointer arithmetic.
+// And so it -could- be commutative.
+//
+// -- I'm not sure how strict I should be with semantic evaluation here
+//  --> The language specifically states the responsibility falls upon the
+//      programmer to write correct programs (see. section on assignments).
+//
+// -- One of these can be assumed to resolve to a pointer address during codegen
+//    (Unless the programmer has made a boo-boo)
+//    I think it's probably fine to just implement the codegen on those
+//    assumptions and let it be a thing that programmers can abuse for
+//    byte-access.
 class ASTStringDeref : public ASTExpr {
   std::unique_ptr<ASTExpr> m_rhs, m_lhs;
+
+public:
+  ASTStringDeref(std::unique_ptr<ASTExpr> lhs, std::unique_ptr<ASTExpr> rhs)
+      : ASTExpr{ASTType::ASTStringDeref}, m_lhs{std::move(lhs)},
+        m_rhs{std::move(rhs)} {}
+  LLVMValue *codegen() override;
 };
 
 // Enum for Increment/Decrement
@@ -155,11 +359,23 @@ enum class IncrementType {
 class ASTPreIncDec : public ASTExpr {
   IncrementType m_inc_type;
   std::unique_ptr<ASTExpr> m_variable;
+
+public:
+  ASTPreIncDec(IncrementType inc_type, std::unique_ptr<ASTExpr> var)
+      : ASTExpr{ASTType::ASTPreIncDec}, m_inc_type{inc_type},
+        m_variable{std::move(var)} {}
+  LLVMValue *codegen() override;
 };
 
 class ASTPostIncDec : public ASTExpr {
   IncrementType m_inc_type;
   std::unique_ptr<ASTExpr> m_variable;
+
+public:
+  ASTPostIncDec(IncrementType inc_type, std::unique_ptr<ASTExpr> var)
+      : ASTExpr{ASTType::ASTPostIncDec}, m_inc_type{inc_type},
+        m_variable{std::move(var)} {}
+  LLVMValue *codegen() override;
 };
 
 // This is going to need some care, see implementation_notes.txt
@@ -167,53 +383,169 @@ class ASTPostIncDec : public ASTExpr {
 // -> and this needs to load hidden information about the number of arguments
 //    passed into the function (+ a base pointer).
 class ASTFnCall : public ASTExpr {
-  std::string m_fn_name;
+  std::string m_name;
   // At codegen time, inject the first two arguments as:
   // arg1 -> m_args.len();
   // arg2 -> the llvm::Argument* of the first of m_args.
   // NOTE: the function declaration must also have the same first two arguments
   std::vector<std::unique_ptr<ASTExpr>> m_args;
+
+public:
+  ASTFnCall(const std::string &name, std::vector<std::unique_ptr<ASTExpr>> args)
+      : ASTExpr{ASTType::ASTFnCall}, m_name{name}, m_args{std::move(args)} {}
+  LLVMValue *codegen() override;
 };
 
 // NOTE: all arithmetic is signed, but like in B, numbers are just words.
 class ASTNumber : public ASTExpr {
   size_t m_val;
+
+public:
+  ASTNumber(size_t val) : ASTExpr{ASTType::ASTNumber}, m_val{val} {}
+  LLVMValue *codegen() override;
 };
 
 // TODO: look into how to use llvm's builder api to implement a data section
 // + string pointers.
+// TODO TWICE: Perhaps this should instead store size_t, and behave like a
+// number. Since this is, in-effect, supposed to be pointing to the data
+// section.
+// -- This will need to be looked into.
+// -- I'm not 100% sure if this should actually exist in the AST.
+// -- Perhaps it should be ripped out during parsing and stored elsewhere.
 class ASTStringConst : public ASTExpr {
   std::string m_value;
+
+public:
+  ASTStringConst(const std::string &val)
+      : ASTExpr{ASTType::ASTStringConst}, m_value{val} {}
+  LLVMValue *codegen() override;
 };
 // This is for holding input/output operands.
 class ASTTwitOps : public ASTExpr {
+  // m_constraint is expected to be of type ASTStringConst
+  // m_identifier is expected to be a VariableExpr.
   std::unique_ptr<ASTExpr> m_constraint, m_identifier;
+
+public:
+  ASTTwitOps(std::unique_ptr<ASTExpr> constraint,
+             std::unique_ptr<ASTExpr> identifier)
+      : ASTExpr{ASTType::ASTTwitOps}, m_constraint{std::move(constraint)},
+        m_identifier{std::move(identifier)} {}
+  LLVMValue *codegen() override;
 };
 
 // STATEMENTS (var declarations, control flow, etc).
 
-// This is for variable initialization -> i.e. alloca
-// i.e. this should be the second node that follows after an ASTAuto/ASTExtern.
-// TODO: Figure out a clearer name, maybe VarDecl.
-// TODO: Determine whether it's helpful to differentiate Arrays from words.
-class ASTVariableStatement : public ASTStatement {
-  std::string m_name;
+// NOTE: the semantics of Auto/Extern is such that they are expected to exist
+// at the top of a function declaration, and -only- there.
+// This is -technically- out of pure limitation, and no longer a genuine problem
+// that the language semantics need to solve.
+//   - TODO: figure out whether this -should- be enforced to be as faithful as
+//     possible, or whether to adopt -some- modern sensibilities
+//   - If it is decided to expose a toggle for historical/modern,
+//     string escapes and comments should also be brought up to match C.
+//
+//   - This can be enforced in parsing.
+//
+class ASTAuto : public ASTStatement {
+  // These are expected to be of type ASTVariableStatement
+  std::vector<std::unique_ptr<ASTStatement>> m_names;
+
+public:
+  ASTAuto(std::vector<std::unique_ptr<ASTStatement>> names)
+      : ASTStatement{ASTType::ASTAuto}, m_names{std::move(names)} {}
+  LLVMValue *codegen() override;
 };
 
-class ASTGoto : public ASTStatement {};
-class ASTLabel : public ASTStatement {};
+class ASTExtern : public ASTStatement {
+  // These are also expected to be of type ASTVariableStatement,
+  std::vector<std::unique_ptr<ASTStatement>> m_names;
 
-// NOTE: retval should be nullptr if it's a void function.
+public:
+  ASTExtern(std::vector<std::unique_ptr<ASTStatement>> names)
+      : ASTStatement{ASTType::ASTExtern}, m_names{std::move(names)} {}
+  LLVMValue *codegen() override;
+};
+
+// This is for variable initialization -> i.e. alloca
+// -> *but only for non-pointer variables
+class ASTScalarVariable : public ASTStatement {
+  std::string m_name;
+
+public:
+  ASTScalarVariable(const std::string &name)
+      : ASTStatement{ASTType::ASTScalarVariable}, m_name{name} {}
+  LLVMValue *codegen() override;
+};
+
+// These are for AutoVars only
+// External (global) variables are handled differently.
+//
+// The codegen for these returns a pointer to the first element
+// --to be stored in the symbol table.
+class ASTArrayVariable : public ASTStatement {
+  std::string m_name;
+  size_t m_size;
+
+public:
+  ASTArrayVariable(const std::string &name, size_t size)
+      : ASTStatement{ASTType::ASTArrayVariable}, m_name{name}, m_size{size} {}
+  LLVMValue *codegen() override;
+};
+
+class ASTStringVariable : public ASTStatement {
+  std::string m_name;
+  size_t m_size;
+
+public:
+  ASTStringVariable(const std::string &name, size_t size)
+      : ASTStatement{ASTType::ASTStringVariable}, m_name{name}, m_size{size} {}
+  LLVMValue *codegen() override;
+};
+
+class ASTGoto : public ASTStatement {
+  std::string m_label;
+  // Codegen should create a branch/jump (CreateBr)
+  // And said branch should be to BasicBlockValues[m_label];
+public:
+  ASTGoto(const std::string &label)
+      : ASTStatement{ASTType::ASTGoto}, m_label{label} {}
+  LLVMValue *codegen() override;
+};
+class ASTLabel : public ASTStatement {
+  std::string m_name;
+  // Codegen should create an insertion point.
+public:
+  ASTLabel(const std::string &name)
+      : ASTStatement{ASTType::ASTLabel}, m_name{name} {}
+  LLVMValue *codegen() override;
+};
+
+// NOTE: retval should probably return nullptr (0) if it's a void function.
 
 // NOTE TWICE: figure out a clever way to propagate the return type of the
 // function There are only two types in Eh; it shouldn't be too dificult to
 // infer the type of the function.
 class ASTReturn : public ASTStatement {
   std::unique_ptr<ASTExpr> m_retval;
+
+public:
+  ASTReturn(std::unique_ptr<ASTExpr> retval)
+      : ASTStatement{ASTType::ASTReturn}, m_retval{std::move(retval)} {}
+  LLVMValue *codegen() override;
 };
+
 class ASTIf : public ASTStatement {
   std::unique_ptr<ASTExpr> m_cond;
   std::unique_ptr<ASTStatement> m_then, m_else;
+
+public:
+  ASTIf(std::unique_ptr<ASTExpr> cond, std::unique_ptr<ASTStatement> then_block,
+        std::unique_ptr<ASTStatement> else_block)
+      : ASTStatement{ASTType::ASTIf}, m_cond{std::move(cond)},
+        m_then{std::move(then_block)}, m_else{std::move(else_block)} {}
+  LLVMValue *codegen() override;
 };
 
 class ASTFor : public ASTStatement {
@@ -221,13 +553,34 @@ class ASTFor : public ASTStatement {
   std::unique_ptr<ASTExpr> m_start, m_end, m_step;
   // And the body is a block of 0...n statements.
   std::unique_ptr<ASTStatement> m_body;
+
+public:
+  ASTFor(std::unique_ptr<ASTExpr> start, std::unique_ptr<ASTExpr> end,
+         std::unique_ptr<ASTExpr> step)
+      : ASTStatement{ASTType::ASTFor}, m_start{std::move(start)},
+        m_end{std::move(end)}, m_step{std::move(step)}
+
+  {}
+  LLVMValue *codegen() override;
 };
 class ASTWhile : public ASTStatement {
   std::unique_ptr<ASTExpr> m_cond;
   std::unique_ptr<ASTStatement> m_body;
+
+public:
+  ASTWhile(std::unique_ptr<ASTExpr> cond, std::unique_ptr<ASTStatement> body)
+      : ASTStatement{ASTType::ASTWhile}, m_cond{std::move(cond)},
+        m_body{std::move(body)} {};
+  LLVMValue *codegen() override;
 };
+
 class ASTRepeat : public ASTStatement {
   std::unique_ptr<ASTStatement> m_body;
+
+public:
+  ASTRepeat(std::unique_ptr<ASTStatement> body)
+      : ASTStatement{ASTType::ASTRepeat}, m_body{std::move(body)} {}
+  LLVMValue *codegen() override;
 };
 
 // TODO: think about how this should actually be implemented
@@ -242,9 +595,35 @@ class ASTRepeat : public ASTStatement {
 // -> Eh has very specific semantics about its Select statements/ranges.
 //  -> It may be easier to instead treat it completely like syntax sugar for an
 //  if-else block, since the semantics of select statements are quite specific.
+//
+//
+//  I think this should probably lower into an if-else block over ranges.
+//  ==> With the ASTType, some type interrogation can actually be done
+//  in this compiler before passing over to llvm.
+//  By the grammar, the cases -do- have to be constant ranges
+//
+//  ==> llvm probably has this baked into its optimizer though.
+//
+//  ==> Likely best to lower this into an ASTIf construct.
+//  ==> Case 0 -> (if_cond, then_statement)
+//      Case 1 -> else (if_cond, then_statement)
+//      case 2 -> else (if_cond, then_statement)
+//      .. and so on.
+//      default: final else block.
+//
+//  ==> Traverse the vector in reverse to create an ASTIf tree bottom-up,
+//      then just call the root's codegen method.
 class ASTWordSelect : public ASTStatement {
   std::unique_ptr<ASTExpr> m_select;
-  std::vector<ASTStatement> m_cases;
+  // These are expected to be ASTWordCase
+  std::vector<std::unique_ptr<ASTStatement>> m_cases;
+
+public:
+  ASTWordSelect(std::unique_ptr<ASTExpr> select,
+                std::vector<std::unique_ptr<ASTStatement>> cases)
+      : ASTStatement{ASTType::ASTWordSelect}, m_select{std::move(select)},
+        m_cases{std::move(cases)} {}
+  LLVMValue *codegen() override;
 };
 
 // The relational ops can probably just be tokens -> switch accordingly.
@@ -256,19 +635,64 @@ class ASTWordCase : public ASTStatement {
   std::unique_ptr<ASTExpr> m_min, m_max;
   // This can probably be handled properly in parsing.
   // -> this is probably a good candidate for shared_ptr
+  //
+  // Alternatively -> vector of std::pair(min, max) for fallthrough cases,
+  // Then this flattens to a single block per set of valid case matches.
+  // i.e. turns into a bunch of -OR's- whose lhs/rhs are icmps.
   std::unique_ptr<ASTStatement> m_block;
+
+public:
+  ASTWordCase(std::unique_ptr<ASTExpr> min, std::unique_ptr<ASTExpr> max)
+      : ASTStatement{ASTType::ASTWordCase}, m_min{std::move(min)},
+        m_max{std::move(max)} {}
+  LLVMValue *codegen() override;
 };
 
+// Since the cases here -have- to be constant strings,
+// A fair amount of this can -probably- be done at compile time.
+// - The m_cmp(s) per case are string-constants per the grammar
+//
+// - If an additional string symbol table is maintained during
+//   parsing/codegen, this can be lowered into a single number (boolean)
+//   before llvm.
+//
+// - Mayhaps this should be left to llvm though.
+//
+// - The alternatives:
+//   ==> manual llvm ir routine (load i8, ICmpEq, etc)
+//   ==> call into libc strcmp()
+//   --- strncmp is obviously preferable
+//   --- strive to swap to that implementation
+//       (i.e. additional stringval symbol
+//        table).
 class ASTStringSelect : public ASTStatement {
   std::unique_ptr<ASTExpr> m_select;
-  std::vector<ASTStatement> m_cases;
+  std::vector<std::unique_ptr<ASTStatement>> m_cases;
+
+public:
+  ASTStringSelect(std::unique_ptr<ASTExpr> select,
+                  std::vector<std::unique_ptr<ASTStatement>> cases)
+      : ASTStatement{ASTType::ASTStringSelect}, m_select{std::move(select)},
+        m_cases{std::move(cases)} {}
+  LLVMValue *codegen() override;
 };
 
 class ASTStringCase : public ASTStatement {
   std::unique_ptr<ASTExpr> m_cmp;
   // Per above: this can probably be handled properly in parsing.
   // -> this is probably a good candidate for shared_ptr
+  // SEE: ASTWordCase -> fallthrough model should be reversed,
+  // -- I think m_cmp should be a vector of m_cmps that share a single
+  // unique pointer instead
+  // (it should make parsing easier to do it that way).
   std::unique_ptr<ASTStatement> m_block;
+
+public:
+  ASTStringCase(std::unique_ptr<ASTExpr> cmp,
+                std::unique_ptr<ASTStatement> block)
+      : ASTStatement{ASTType::ASTStringCase}, m_cmp{std::move(cmp)},
+        m_block{std::move(block)} {}
+  LLVMValue *codegen() override;
 };
 
 class ASTTwit : public ASTStatement {
@@ -279,8 +703,26 @@ class ASTTwit : public ASTStatement {
   // Similarly, m_out_ops and m_in_ops have to be holding type ASTTwitOps,
   // m_clob_regs has to be holding type string-literal (constant).
   std::vector<std::unique_ptr<ASTExpr>> m_out_ops, m_in_ops, m_clob_regs;
+
+public:
+  ASTTwit(std::unique_ptr<ASTExpr> asm_template,
+          std::vector<std::unique_ptr<ASTExpr>> out_ops,
+          std::vector<std::unique_ptr<ASTExpr>> in_ops,
+          std::vector<std::unique_ptr<ASTExpr>> clob_regs)
+      : ASTStatement{ASTType::ASTTwit}, m_out_ops{std::move(out_ops)},
+        m_in_ops{std::move(in_ops)}, m_clob_regs{std::move(clob_regs)} {}
+  LLVMValue *codegen() override;
 };
 
+// NOTE: An ASTProgram is effectively a giant block of statements.
+// When parsing remember to use ASTStatementList for the top level parse
+// declaration.
 class ASTStatementList : public ASTStatement {
   std::vector<std::unique_ptr<ASTStatement>> m_statements;
+
+public:
+  ASTStatementList(std::vector<std::unique_ptr<ASTStatement>> statements)
+      : ASTStatement{ASTType::ASTStatementList},
+        m_statements{std::move(statements)} {}
+  LLVMValue *codegen() override;
 };

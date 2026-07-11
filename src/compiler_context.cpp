@@ -73,6 +73,8 @@ CompilerContext::CompilerContext(int argc, char **argv) {
       m_output_file_name = std::string(argv[i + 1]);
       i++;
 
+    } else if (arg == "-c") {
+      m_compile_only = true;
     }
     // Otherwise, it's a filename, and it should be appended to the files
     // vector.
@@ -84,8 +86,9 @@ CompilerContext::CompilerContext(int argc, char **argv) {
   // The initialization is considered successfull if there's at least one input
   // file.
   m_init_success = !m_input_files.empty();
-  // --and-- there's only one of: emit assembly/emit_asm/dump_tree if they're
-  // set.
-  m_init_success &= (m_emit_llvm ^ m_emit_asm ^ m_dump_ast) ||
-                    (!m_emit_llvm && !m_emit_asm && !m_dump_ast);
+  // --and-- there's only one of: emit assembly/emit_asm/dump_tree/compile_only
+  // if they're set.
+  m_init_success &=
+      (m_emit_llvm ^ m_emit_asm ^ m_dump_ast ^ m_compile_only) ||
+      (!m_emit_llvm && !m_emit_asm && !m_dump_ast && !m_compile_only);
 }

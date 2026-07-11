@@ -16,6 +16,8 @@ class CompilerContext {
   bool m_emit_asm = false;
   bool m_emit_llvm = false;
   bool m_dump_ast = false;
+  // -c
+  bool m_compile_only = false;
   std::vector<std::string> m_input_files{};
   std::string m_output_file_name{};
   OptimizationLevel m_optimization_level = OptimizationLevel::Three;
@@ -31,6 +33,7 @@ public:
   auto emit_asm() const & -> const bool & { return m_emit_asm; }
   auto emit_llvm() const & -> const bool & { return m_emit_llvm; }
   auto dump_ast() const & -> const bool & { return m_dump_ast; }
+  auto compile_only() const & -> const bool & { return m_compile_only; }
 
   auto optimization_level() const & -> const OptimizationLevel & {
     return m_optimization_level;
@@ -56,6 +59,7 @@ public:
     out << "emit_asm: " << ctx.emit_asm() << std::endl;
     out << "emit_llvm: " << ctx.emit_llvm() << std::endl;
     out << "dump_ast: " << ctx.dump_ast() << std::endl;
+    out << "compile_only: " << ctx.compile_only() << std::endl;
     out << "optimization_level: " << ctx.optimization_level() << std::endl;
     out << "output_file_name: " << ctx.output_file_name_view() << std::endl;
     out << "input_files: ";
