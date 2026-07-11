@@ -1,10 +1,11 @@
 %{
+  #include<iostream>
   #include "ast.hpp"
   ASTStatementList *program; /* Root of the final ast */
   extern int yylex();
   /*TODO: look into how to implement yyerror with locations and such.
     Right now, this is very bare-bones. Location data is todo*/
-  void yyerror(const char *s) {fprintf("ERROR: %s\n", s)}
+  void yyerror(const char *s) { std::cerr << "ERROR: " << s << std::endl;}
 %}
 
 /* NOTE: I think it -should- be possible to handle the manifests (macros)
@@ -16,15 +17,21 @@
 /*Add class pointers as required*/
 %union{
   /*I'm not quite sure whether the base-base class needs to really be here*/
-  AST *ast;
-  ASTExpr* expr;
-  ASTStatement* statement;
+  std::unique_ptr<AST> ast;
+  std::unique_ptr<ASTExpr> expr;
+  std::unique_ptr<ASTStatement> statement;
   /*This could just fold into ASTStatement*, but I think keeping it explicit
-    is easier to reason about.  This may change, but for now, keep as is.*/
+    is easier to reason about.  This may change, but for now, keep as is.
+
+    NOTE: this has to be a raw pointer, since it's going to be
+    read and deleted from main 
+    (to get the AST over to the processing driver)
+    It will be written into here.
+    */
   ASTStatementList* statement_list;
-  std::vector<std::unique_ptr<ASTExpr>> *exprs;
-  std::vector<std::unique_ptr<ASTStatement>> *statements;
-  std::string *str;
+  std::unique_ptr<std::vector<std::unique_ptr<ASTExpr>>> exprs;
+  std::unique_ptr<std::vector<std::unique_ptr<ASTStatement>>> statements;
+  std::unique_ptr<std::string> str;
   int token;
   /* *** parsing from a literal character to char happens in lexing,
          this includes the escape character swapping *** */
@@ -119,7 +126,7 @@
 /* Arithmetic */
 %token INC DEC
 /* Bitwise */
-%token NOT 
+%token BITNOT 
 /* Logical */
 %token LNOT 
 
