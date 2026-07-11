@@ -122,6 +122,9 @@
   | <return-stmt>
 
 <goto-stmt> ::= goto <label>                    # Label is limited to function-scope and it must be defined.
+
+# Label is identifier, no escaping necessary.
+<label> ::= <identifier>
   # i.e. It is not possible to jump to an arbitrary location with a given label.
 
 <next-stmt> ::= next                            # Skips to the next iteration in a loop (i.e. "continue")
@@ -316,6 +319,8 @@
   | +=
   | -=
   | *=
+  | /=
+  | %=
   | >>=
   | <<=
   | &=
@@ -438,8 +443,9 @@
 <comment> := \ *any number of non newline characters* <newline>
 
  ## Anything after a \ will be skipped over during parsing
+ ## Except when enclosed in a string literal
  ## A \ that terminates a line of code to add additional information is called a remark.
 
 # Keywords
 
-auto break case default disable else enable extrn for goto if next return select while
+auto break case default disable else enable extrn for goto if next return select while repeat

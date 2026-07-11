@@ -69,10 +69,12 @@ enum class ASTType {
   ASTFor,
   ASTWhile,
   ASTRepeat,
+  ASTLoopControl,
   ASTWordSelect,
   ASTWordCase,
   ASTStringSelect,
   ASTStringCase,
   ASTTwit,
+  ASTInterruptControl,
   ASTStatementList,
 };

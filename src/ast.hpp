@@ -583,6 +583,17 @@ public:
   LLVMValue *codegen() override;
 };
 
+enum class LoopControl { Break, Continue };
+
+class ASTLoopControl : public ASTStatement {
+  LoopControl m_control;
+
+public:
+  ASTLoopControl(LoopControl control)
+      : ASTStatement{ASTType::ASTLoopControl}, m_control{control} {}
+  LLVMValue *codegen() override;
+};
+
 // TODO: think about how this should actually be implemented
 // and how it's parsed.
 // Should probably be:
@@ -711,6 +722,17 @@ public:
           std::vector<std::unique_ptr<ASTExpr>> clob_regs)
       : ASTStatement{ASTType::ASTTwit}, m_out_ops{std::move(out_ops)},
         m_in_ops{std::move(in_ops)}, m_clob_regs{std::move(clob_regs)} {}
+  LLVMValue *codegen() override;
+};
+
+enum class InterruptDelta { Enable, Disable };
+
+class ASTInterruptControl : public ASTStatement {
+  InterruptDelta m_delta;
+
+public:
+  ASTInterruptControl(InterruptDelta delta)
+      : ASTStatement{ASTType::ASTInterruptControl}, m_delta{delta} {}
   LLVMValue *codegen() override;
 };
 
