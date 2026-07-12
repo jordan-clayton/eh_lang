@@ -186,6 +186,9 @@ bail:
 }
 
 void cleanup() {
+  if (!program) {
+    return;
+  }
   // Clear the ASTProgram pointer.
   delete program;
   program = nullptr;
