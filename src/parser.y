@@ -13,10 +13,7 @@
 
 %}
 
- /* TODO: unpack inc_dec and assign into the tree */
- /* They're losing their precedence rules and bison is getting mad;
-    --This-should- fix the remaining shift/reduce errors
-
+ /*
     ** WHEN ** the parser is error-free, process the output and
     check the parse trees.
  */
@@ -45,7 +42,7 @@
   */
 
 %union{
-  /*I'm not quite sure whether the base-base class needs to really be here*/
+  /*I'm not quite sure whether the base-base class needs to really be here */
   AST *ast;
   ASTExpr *expr;
   ASTSTatement *statement;
@@ -97,7 +94,7 @@
 %type <statements> auto_defns_list
 
 /* Anything that returns a literal token up the parse tree should be put here */
-%type <token> unary_op assign
+%type <token> unary_op
 
 /* NOTE: if the data comes up in its proper type and doesn't need
    further transformation, it doesn't need to be necessarily assigned.
@@ -206,14 +203,17 @@
 %precedence THEN
 %right ELSE
 %right ASSIGN PLUSEQ MINUSEQ TIMESEQ DIVEQ MODEQ LSHIFTEQ RSHIFTEQ ANDEQ XOREQ OREQ
-%right QUERY
+%right QUERY COLON
 %left LOR
 %left LAND
 %left EQ NEQ GT GTEQ LT LTEQ
 %left PLUS MINUS
 %left ASTR DIV MOD
 %left LSHIFT RSHIFT AMP XOR BITOR
-%right UNARY LLARRY RLARRY
+  /* -technically- INC/DEC have different associativity based on
+      whether they're pre/post increment, but this is something that
+      has to be done in the AST.*/
+%right UNARY LLARRY RLARRY INC DEC
 /* The specification indicates that array indexing and 
    function calls are also highest precedence.
    Since these are both in the AST, I don't think
@@ -794,6 +794,7 @@ value : LMOE value RMOE {}
 
       /* These next three rules are lvalues (in addition to byte_name) */
       | identifier {}
+
       | ASTR value %prec UNARY { 
       /* This -has- to be treated as an Array (word) dereference.
          Per the specification, an Eh pointer is either an Eh address
@@ -838,10 +839,6 @@ value : LMOE value RMOE {}
         std::cout << "Parsed a string index operation!" << std::endl;
          }
         ;
-        /* NOTE: I don't think this language had a notion of 
-           function pointers, but this could be changed from identifier
-           to lvalue.
-        */
 
       | value LMOE arg_list RMOE %prec POSTFIX{ 
         /* NOTE: this has to explicitly check and make sure
@@ -859,17 +856,32 @@ value : LMOE value RMOE {}
         std::cout << "Parsed a fncall!" << std::endl;
       }
 
-      | value inc_dec %prec POSTFIX { 
+      | value INC %prec POSTFIX { 
           /* This is postinc/dec -> return ASTPost...
              inc_dec should return the token, so that this code can branch.
           */
-          std::cout << "Parsed a postinc/dec!" << std::endl;
+          std::cout << "Parsed a postinc!" << std::endl;
       }
-      | inc_dec value %prec UNARY {
+
+      | value DEC %prec POSTFIX { 
+          /* This is postinc/dec -> return ASTPost...
+             inc_dec should return the token, so that this code can branch.
+          */
+          std::cout << "Parsed a postdec!" << std::endl;
+      }
+
+      | INC value %prec UNARY {
 
           /* Same idea as above, but preincrement.
           */
-          std::cout << "Parsed a preinc/dec!" << std::endl;
+          std::cout << "Parsed a preinc!" << std::endl;
+      }
+
+      | DEC value %prec UNARY {
+
+          /* Same idea as above, but preincrement.
+          */
+          std::cout << "Parsed a predec!" << std::endl;
       }
       | unary_op value %prec UNARY {
         /* Returns ASTUnary or AST-> unary_op should return the token.
@@ -978,11 +990,58 @@ value : LMOE value RMOE {}
           Otherwise it's a language violation.
          */
          
-      | value assign value {
+      | value ASSIGN value {
         /* ASTBinop */
         std::cout << "Parsed assignment!" << std::endl;
       }
+        /* NOTE: all of these need to check for ASTStringDeref
+            This isn't legal 
+            -- Although, a modernizing of the language, when implemented,
+               should probably expressedly allow byte manipulation.
+            */ 
+      | value PLUSEQ value {
+        /* ASTBinop */
+        std::cout << "Parsed pluseq!" << std::endl;
+      }
 
+      | value MINUSEQ value {
+        /* ASTBinop */
+        std::cout << "Parsed minuseq!" << std::endl;
+      }
+
+      | value TIMESEQ value {
+        /* ASTBinop */
+        std::cout << "Parsed timeseq!" << std::endl;
+      }
+      | value DIVEQ value {
+        /* ASTBinop */
+        std::cout << "Parsed diveq!" << std::endl;
+      }
+      | value MODEQ value {
+        /* ASTBinop */
+        std::cout << "Parsed modeq!" << std::endl;
+      }
+      | value LSHIFTEQ value {
+        /* ASTBinop */
+        std::cout << "Parsed lshifteq!" << std::endl;
+      }
+
+      | value RSHIFTEQ value {
+        /* ASTBinop */
+        std::cout << "Parsed rshifteq!" << std::endl;
+      }
+      | value ANDEQ value {
+        /* ASTBinop */
+        std::cout << "Parsed andeq!" << std::endl;
+      }
+      | value XOREQ value {
+        /* ASTBinop */
+        std::cout << "Parsed xoreq!" << std::endl;
+      }
+      | value OREQ value {
+        /* ASTBinop */
+        std::cout << "Parsed oreq!" << std::endl;
+      }
       | constant { 
           /* constant-token in grammar.txt.
              The specification uses "constant" to mean multiple different
@@ -994,36 +1053,11 @@ value : LMOE value RMOE {}
           }
       ;
 
- /* TODO: these lose their precedence rules during nonterminal evaluation 
-    They need to be explicitly written out in the grammar :(
-  */
-inc_dec: INC {}
-       | DEC {}
-       ;
- /* NOTE: the dereference operator is factored out of unary operations
-    it -is- a unary (technically), but it's handled specificially in
-    lvalue.
- */
 unary_op: AMP {}
         | MINUS {}
         | LNOT {}
         | BITNOT {}
         ;
- /* TODO: these lose their precedence rules during nonterminal evaluation 
-    They need to be explicitly written out in the grammar :(
-  */
-assign: ASSIGN {}
-      | PLUSEQ {}
-      | MINUSEQ {}
-      | TIMESEQ {}
-      | DIVEQ {}
-      | MODEQ {}
-      | LSHIFTEQ {}
-      | RSHIFTEQ {}
-      | ANDEQ {}
-      | XOREQ {}
-      | OREQ {}
-      ;
 
 arg_list: { /* Null */}
         | fn_args { /* 
