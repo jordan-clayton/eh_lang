@@ -45,7 +45,7 @@
   /*I'm not quite sure whether the base-base class needs to really be here */
   AST *ast;
   ASTExpr *expr;
-  ASTSTatement *statement;
+  ASTStatement *statement;
   /*This could just fold into ASTStatement*, but I think keeping it explicit
     is easier to reason about.  This may change, but for now, keep as is.
 
