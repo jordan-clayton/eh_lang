@@ -27,6 +27,15 @@
   over from the union to yylval -> build<...> to call a std::variant constructor.
 
 */
+
+  /* MAJOR NOTE: look into bison's mechanisms for cheating the grammar
+     the specification sheet is written with explicit evaluation rules
+     so that the <value> production is well-defined.
+
+     (Or: refactor problematic productions like:
+        value binop value so that they're only left-recursive. )
+  */
+
 %union{
   /*I'm not quite sure whether the base-base class needs to really be here*/
   AST *ast;
@@ -179,8 +188,15 @@
 
 /* TODO: add remaining tokens that I've inevitably forgotten */
 
-/* Assignment and array (indexing) operations are right-associative */
-/* Everything else is left associative */
+  /* Assignment and array (indexing) operations are right-associative */
+  /* Everything else is left associative 
+      ** TODO: check reference material to check whether statements have a precedence.
+      I have trouble justifying to myself that a statement itself should have
+      higher precedence than expressions.
+  */
+
+%precedence THEN
+%right ELSE
 %right ASSIGN PLUSEQ MINUSEQ TIMESEQ DIVEQ MODEQ
 %left QUERY
 %left LOR
@@ -206,8 +222,10 @@
    -This is well-defined as a:
     ASTPreInc(ASTPostInc(i))
 
-   NTS: remember %prec PRECSYM after the production rule,
-   and before the bison execution block
+   NTS: remember %prec PRECSYM -after the production rule-
+   and before the bison execution block. 
+
+   TODO: add POSTFIX precedence to word-indexing and function calls.
 */
 %precedence POSTFIX
 
@@ -238,12 +256,13 @@ program : module {std::cout << "Parsed a module!" << std::endl;}
 module : external {std::cout << "Parsed a global variable!" << std::endl;}
        | function {std::cout << "Parsed a function!" << std::endl;}
 
-external : identifier initial_value {
+external : identifier initial_value SEMI 
+         {
           std::cout << "Parsed an external word!" << std::endl;}
-         | identifier LCURLY external_size RCURLY initial_string {
+         | identifier LCURLY external_size RCURLY initial_string SEMI {
             std::cout << "Parsed an external string!" << std::endl;
          }
-         | identifier LLARRY external_size RLARRY initial_list {
+         | identifier LLARRY external_size RLARRY initial_list SEMI {
             std::cout << "Parsed an external word array!" << std::endl; 
          }
          ;
@@ -564,8 +583,9 @@ alternative_statement: if_statement {
                      }
                      ;
 
-if_statement : IF LMOE value RMOE statement {/* Returns ASTIf with a null else block*/}
-             | IF LMOE value RMOE statement ELSE statement { /* Returns ASTIf with a non-null else */}
+if_statement : IF LMOE value RMOE statement %prec THEN {/* Returns ASTIf with a null else block*/}
+             | IF LMOE value RMOE statement ELSE statement 
+             { /* Returns ASTIf with a non-null else */}
              ;
 
 select_statement: string_select_statement { /* propagates ASTStringSelect */}
@@ -742,36 +762,105 @@ loop_ind: { /* Null */ }
         | value { /* Propagate ASTExpr */}
         ;
 
-  /*  <value> has rvalue semantics. */
+  /*  <value> has rvalue semantics.
+      NOTE: There are a lot of shift/reduce and reduce/reduce
+      errors all around here.
+      
+      This requires closer attention--it's probably something silly
+      ** value ** has been adapted from the spec using additional
+      information from B
+      (since it uses value for everything that's effectively rvalue)
 
-value : LCURLY value RCURLY {}
+      There is probably a very obvious error I'm just not yet noticing.
+      Once the ambiguity is pinpointed, things should hopefully
+      clean up.
+  */
+
+value : LMOE value RMOE {}
+      /* 
+         ** the parser has a lot of trouble deducing
+            right after lvalue.
+         ** This may not be the cause
+
+          State 117 (shift/reduce)
+          value : lvalue * (good)
+                | lvalue * inc_dec (not good)
+                | lvalue * assign value (also not good)
+
+          State 167 (reduce/reduce)  -> this is a nearly identical state
+          value : lvalue * 
+                | lvalue * inc_dec
+                | inc_dec lvalue *
+                | value * assign_value
+          byte_name: lvalue * LCURLY value RCURLY
+
+          State 168 (reduce/reduce)  -> this is an identical state
+          value : lvalue * 
+                | lvalue * inc_dec
+                | inc_dec lvalue *
+                | value * assign_value
+          byte_name: lvalue * LCURLY value RCURLY
+
+          
+          value : lvalue *
+                | lvalue * inc_dec
+                | unary_op lvalue *
+                | lvalue * assign value
+          
+          I'm not -super- familiar with LR(1) parsing, and whether the above information
+          is particularly illuminating other than a hunch that "value"
+          needs to be doing less heavy lifting here.
+
+          Considering that value binop value is both left and right recursive, 
+          I'm inclined to think that perhaps that might be the source of the issue
+          (if not only, then just a major one)
+
+          ** Productions of the form A a A are ambiguous.
+              -> the codegen for this will probably still be okay,
+                 but the grammar itself should be corrected.
+              -> Or force bison to evaluate A a A by the specsheet.
+                
+      */
       | lvalue {}
+        /* byte_name: lvalue { value } */
+        /* Technically, byte_name itself could be an lvalue
+            -> this -may- end up helping resolve the grammar ambiguity I cannot
+               yet find. */
       | byte_name {}
-      | identifier LMOE arg_list RMOE { 
+        /* NOTE: I don't think this language had a notion of 
+           function pointers, but this could be changed from identifier
+           to lvalue.
+        */
+      | identifier LMOE arg_list RMOE %prec POSTFIX{ 
         /* This has to return ASTFnCall 
            The constructor will check for name mangling for c_functions.
            The .Nargs/.Args() functions will get replaced before codegen.
+           -- I don't believe this language ever had function pointers
+           -- but if it did, this will need to have lvalue on lhs
+              and some modifications to the AST.
         */
         std::cout << "Parsed a fncall!" << std::endl;
       }
+
       | lvalue inc_dec %prec POSTFIX { 
           /* This is postinc/dec -> return ASTPost...
              inc_dec should return the token, so that this code can branch.
           */
           std::cout << "Parsed a postinc/dec!" << std::endl;
       }
-      | inc_dec %prec UNARY lvalue  {
+      | inc_dec lvalue %prec UNARY {
 
           /* Same idea as above, but preincrement.
           */
           std::cout << "Parsed a preinc/dec!" << std::endl;
       }
-      | unary_op %prec UNARY lvalue  {
+      | unary_op lvalue %prec UNARY {
         /* Returns ASTUnary or AST-> unary_op should return the token.
             branch on unary_op
         */
         std::cout << "Parsed a unary expr " << $1 << " !" << std::endl;
       }
+       /* NOTE: The LHS has to be lvalue, or this is illegal */
       | value binop value {
         /* This has to return ASTBinop */
         std::cout << "Parsed a binop!" << std::endl;
@@ -780,10 +869,19 @@ value : LCURLY value RCURLY {}
         /* Transforms into ASTIf*/
         std::cout << "Parsed a ternary!" << std::endl;
       }
+      /* This -may- be causing issue, since byte-name can be lvalue. */
       | lvalue assign value {
         /* ASTBinop */
         std::cout << "Parsed assignment!" << std::endl;
       }
+       /* I'm not quite sure why this can't resolve the
+          ambiguity here. (byte-name/byte-name ASSIGN value)
+          It might be because byte_name is: 
+            identifier { val } which is explicitly more than 1 token.
+
+          -- But it's more likely the ambiguous recursion
+             littered throughout this first-pass recording of the grammar.
+       */
       | byte_name ASSIGN value {
 
         /* ASTBinop -> until it needs to be handled separately from
@@ -860,7 +958,7 @@ assign: ASSIGN {}
       ;
 
 lvalue: identifier {}
-      | ASTR value { 
+      | ASTR value %prec UNARY { 
       /* This -has- to be treated as an Array (word) dereference.
          Per the specification, an Eh pointer is either an Eh address
          (start of word list), or a relative offset to a word.
@@ -875,11 +973,22 @@ lvalue: identifier {}
       */
         std::cout << "Parsed a dereference operation!" << std::endl; 
       }
-      | value LLARRY value RLARRY {
+      |  /* NOTE: THE PARSING ERROR MAY HAVE SOMETHING TO DO WITH THIS.
+            - It may not though.
+      */
+      value LLARRY value RLARRY {
         /* This is ASTWordDeref(valuelhs , valuerhs) */
         std::cout << "Parsed a word index operation!" << std::endl; 
       }
-      | byte_name LCURLY value RCURLY {
+      ;
+
+ /* Byte name -has- to be a string dereference 
+    NOTE: this is -technically- lvalue,
+    but the grammar rules should make it such that it's
+    fairly intentional to abuse strings, and so it shouldn't
+    be factored in.
+ */
+byte_name: lvalue LCURLY value RCURLY %prec POSTFIX {
         /* This is ASTStringDeref (byte indexing)
            Per above -> this is the only way to work with bytes from a pointer.
 
@@ -888,16 +997,11 @@ lvalue: identifier {}
             -> that said, type-checking is not part of this language.
             -> For now, llvm will just crash when trying to compile that
                kind of operation.
+            -> ALSO: the right hand side -has- to be a pointer.
+            -> so it has to be an lvalue.
         */
 
         std::cout << "Parsed a string index operation!" << std::endl;
-      }
-      ;
-
- /* Byte name -has- to be a string dereference*/
-byte_name: value LCURLY value RCURLY {
-    /* Return ASTStringDeref*/
-    std::cout << "Parsed string byte dereference!" << std::endl;
          }
         ;
 
