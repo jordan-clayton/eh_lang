@@ -54,8 +54,9 @@ enum class ASTType {
   ASTPostIncDec,
   ASTFnCall,
   ASTNumber,
+  ASTByte,
   ASTStringConst,
-  ASTTwitOps,
+  ASTTwitOp,
   // STATEMENTS
   ASTAuto,
   ASTExtern,
@@ -74,6 +75,7 @@ enum class ASTType {
   ASTWordCase,
   ASTStringSelect,
   ASTStringCase,
+  ASTDefaultCase,
   ASTTwit,
   ASTInterruptControl,
   ASTStatementList,

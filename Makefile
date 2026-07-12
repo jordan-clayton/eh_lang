@@ -41,7 +41,15 @@ parser.hpp: parser.cpp
 lexer.cpp: lexer.l parser.hpp
 	lex -o $(SRC)/$@ $^
 
-ehlang: parser.cpp lexer.cpp main.cpp $(BUILD) # pp_parser.cpp pp_lexer.cpp
+.PHONY: parser
+parser: parser.cpp lexer.cpp
+
+# NOTE: This should instead factor out the glob construct into a $(SRCFILES) or similar
+#       when the actual parser is up and running.
+#       .PHONY is not necessarily the most semantically appropriate
+#       (or efficient), but it'll ensure that the code always reflects changes.
+.PHONY: ehlang
+ehlang: parser main.cpp $(BUILD) # pp_parser.cpp pp_lexer.cpp
 	$(CXX) $(LLVM) $(LD_FLAGS) $(CFLAGS) -o $(BUILD)/$@ $(SRC)/*.cpp
 
 # The plan here is to compile the eh stdlib using the eh compiler

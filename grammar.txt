@@ -58,13 +58,10 @@
   | <identifier>
   | <string-constant>
   | [ <list> ]
-  | <list>, <list>            # This last prodction is a little strange, since it implies  NULL, <list> is legal
-  # Per the semantics on p.17, NULL, <list> is assumed to be interpreted as "0, <list>" with implicit zeros.
-  # For example: A , 20, "data", , ;
-      - would be interpreted as A being a pointer to a list of 5 words: A = {0, 20, &"data", 0, 0};
-      - string-constants are to be treated as pointers.
-      - char-contstants (part of constants) are assumed to be their ascii value.
-
+  | <list>, <list>            # This last prodction is a little strange and will lead to ambiguity problems
+    # It is both left-and-right recursive.
+    # In practice, and parser.y this will be refactored left recurisive.
+  
 <function> ::= <identifier> ( <list-of-args> ) <statement>
 
 <list-of-args> ::= <null>
@@ -108,6 +105,7 @@
   | <identifier> [ <auto-size> ]                   # Word addressing
   | <identifier> { <auto-size> }                   # Byte addressing
 
+# Here, constant means "numeric constant"
 <auto-size> ::= <constant>                         # Automatic variables must have a size and cannot be inferred statically
     # Their value is a pointer set at runtime and the pointer points to an area of size + 1 bytes from the runtime stack.
 
@@ -131,8 +129,8 @@
 <break-stmt> ::= break                          # Terminates iteration
   # It is not possible to break to a label in this language -> this sort of behavior is achieved by goto
 
-<return-stmt> ::= return                       # TODO: fill this out proper; I forgot return statements when recording the spec.
-  | return <retval>
+<return-stmt> ::= return                       
+  | return ( <value> )
 
 <interrupt-control-stmt> ::= enable             # Enables interrupts 
   | disable                                     # Disables interrupts 
@@ -242,6 +240,7 @@
 <word-case-stmt> ::= <w-label> : <statement>
   | <w-label> : <word-case-stmt>                 # Implicit case matching fall-through
 
+# Constant here means numeric constant.
 <w-label> : case <constant>
   | case <relational-op> <constant>             # Relational ops are shorthands for a range of Min/MaxInteger to <constant> (+-1 if exclusive)
   | case <constant> :: <constant>               # INCLUSIVE range: c1 <= <value>  <= c2
@@ -348,6 +347,8 @@
 # Further references to "constants", eg. section 7, 8 imply constants are numeric/evaluated numeric expressions,
 # The language specification explicitly states that very little semantic analysis/enforcement is performed;
 # it's up to the programmer to write a correct program.
+
+# constants (as values--aka rvalues) are either <string-constants> or <constant-token>
 <constant> ::= <constant-expr>
   | <string-constant>
 

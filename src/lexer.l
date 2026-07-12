@@ -19,6 +19,10 @@
 
    SEE: https://docs.jade.fyi/gnu/flex.html#Comments-in-the-Input
    (Also, thanks Jade, you're rad!).
+
+   - NOTE TO SELF: -- there is a getchar()/putchar() function mentioned in the
+    specification -> these will need to be mangled.
+
 */
 %{
 
@@ -35,10 +39,31 @@
   #include<iostream>
   #include<algorithm>
   #include<cctype>
+  /*  parser.hpp contains all the tokens and type information;
+      to my knowledge, it doesn't expose too much of the driver code,
+      but it will expose yylval, etc to interface with the bison parser. */
   #include "parser.hpp"
+  #include "reserved_identifiers.hpp"
   #define IDENTIFIER_LIMIT 32
   /* Any further forward decls should go in this block here.*/
   std::string replace_escape_chars(const std::string& in_str);
+  
+  /* I expect there to be a small amount of overlap with libc functions.
+     Since this language was invented in 1976, I -assume- there 
+     are -very few- symbols that overlap.
+     -- such that it should be sufficient to maintain a record,
+        check for them during lexing,
+        and mangle the name to c_fnname, e.g. c_getchar().
+     
+     -- it may also be such that the Eh function symbols that overlap
+        have an interface mismatch with how things are done in libc.
+
+     -- This will get updated with smarter mangling once I can locate
+        some more information; then these functions can be replaced with
+        their Eh equivalents.
+
+     TODO: perform name mangling for getchar();
+  */
 
 %}
 
@@ -87,7 +112,11 @@ ALPHA_CHARACTER [\._{LETTER}]
   /* For now, this will "validate" that an "invalid" (modern)
      escaped char, e.g. \n hasn't been passed in. 
      --If/when exposing modern conveniences, this should be changed
-       accordingly */
+       accordingly 
+
+     --bytes are limited to 1 character in Eh, so this would -technically-
+       be a violation of the specification.
+  */
    char ch = yytext[1];
    switch ch {
      case '\n':
@@ -126,58 +155,59 @@ ALPHA_CHARACTER [\._{LETTER}]
 "break"             {return BREAK;}
 "next"              {return NEXT;}
 "goto"              {return GOTO;}
-"return"   {return RETURN;}
+"return"            {return RETURN;}
 "if"                {return IF;}
 "else"              {return ELSE;}
 "select"            {return SELECT;}
 "case"              {return CASE;}
+"::"                {yyval.token = RANGE_OP; return RANGE_OP;} 
 "enable"            {return ENABLE;}
 "disable"           {return DISABLE;}
-"="                 {return ASSIGN;}
-"+="                {return PLUSEQ;}
-"-="                {return MINUSEQ;}
-"*="                {return TIMESEQ;}
-"/="                {return DIVEQ;}
-"%="                {return MODEQ;}
-">>="               {return RSHIFTEQ;}
-"<<="               {return LSHIFTEQ;}
-"&="                {return ANDEQ;}
-"^="                {return XOREQ;}
-"|="                {return OREQ;}
-"&"                 {return AMP;}
-"*"                 {return ASTR;}
-"=="                {return EQ;}
-"!="                {return NEQ;}
-">"                 {return GT;}
-">="                {return GEQ;}
-"<"                 {return LT;}
-"<="                {return LEQ;}
-"+"                 {return PLUS;}
-"-"                 {return MINUS;}
-"/"                 {return DIV;}
-"%"                 {return MOD;}
-"|"                 {return BITOR;}
-"^"                 {return XOR;}
-"&&"                {return LAND;}
-"||"                {return LOR;}
+"="                 {yylval.token = ASSIGN;return ASSIGN;}
+"+="                {yylval.token = PLUSEQ;return PLUSEQ;}
+"-="                {yylval.token = MINUSEQ;return MINUSEQ;}
+"*="                {yylval.token = TIMESEQ;return TIMESEQ;}
+"/="                {yylval.token = DIVEQ;return DIVEQ;}
+"%="                {yylval.token = MODEQ;return MODEQ;}
+">>="               {yylval.token = RSHIFTEQ;return RSHIFTEQ;}
+"<<="               {yylval.token = LSHIFTEQ;return LSHIFTEQ;}
+"&="                {yylval.token = ANDEQ;return ANDEQ;}
+"^="                {yylval.token = XOREQ;return XOREQ;}
+"|="                {yylval.token = OREQ;return OREQ;}
+"&"                 {yylval.token = AMP;return AMP;}
+"*"                 {yylval.token = ASTR;return ASTR;}
+"=="                {yylval.token = EQ;return EQ;}
+"!="                {yylval.token = NEQ;return NEQ;}
+">"                 {yylval.token = GT;return GT;}
+">="                {yylval.token = GEQ;return GEQ;}
+"<"                 {yylval.token = LT;return LT;}
+"<="                {yylval.token = LEQ;return LEQ;}
+"+"                 {yylval.token = PLUS;return PLUS;}
+"-"                 {yylval.token = MINUS;return MINUS;}
+"/"                 {yylval.token = DIV;return DIV;}
+"%"                 {yylval.token = MOD;return MOD;}
+"|"                 {yylval.token = BITOR;return BITOR;}
+"^"                 {yylval.token = XOR;return XOR;}
+"&&"                {yylval.token = LAND;return LAND;}
+"||"                {yylval.token = LOR;return LOR;}
                     /* NOTE: all shifts are logical in Eh (no sign extension).*/
-">>"                {return RSHIFT;}  
-"<<"                {return LSHIFT;}
-"?"                 {return QUERY;}
-"++"                {return INC;}
-"--"                {return DEC;}
-"~"                 {return BITNOT;}
-"!"                 {return LNOT;}
+">>"                {yylval.token = RSHIFT;return RSHIFT;}  
+"<<"                {yylval.token = LSHIFT;return LSHIFT;}
+"?"                 {yylval.token = QUERY;return QUERY;}
+"++"                {yylval.token = INC;return INC;}
+"--"                {yylval.token = DEC;return DEC;}
+"~"                 {yylval.token = BITNOT;return BITNOT;}
+"!"                 {yylval.token = LNOT;return LNOT;}
    /*The three brackets, Curly, Larry, and Moe */
-"{"                 {return LCURLY;}
-"}"                 {return RCURLY;}
-"["                 {return LLARRY;}
-"]"                 {return RLARRY;}
-"("                 {return LMOE;}
-")"                 {return RMOE;}
-":"                 {return COLON;}
-";"                 {return SEMI;}
-","                 {return COMMA;}
+"{"                 {yylval.token = LCURLY;return LCURLY;}
+"}"                 {yylval.token = RCURLY;return RCURLY;}
+"["                 {yylval.token = LLARRY;return LLARRY;}
+"]"                 {yylval.token = RLARRY;return RLARRY;}
+"("                 {yylval.token = LMOE;return LMOE;}
+")"                 {yylval.token = RMOE;return RMOE;}
+":"                 {yylval.token = COLON;return COLON;}
+";"                 {yylval.token = SEMI;return SEMI;}
+","                 {yylval.token = COMMA;return COMMA;}
 
 
 \"[^\"]*\"  { /*This is a string literal.
@@ -187,9 +217,11 @@ ALPHA_CHARACTER [\._{LETTER}]
                 TODO: update this comment once escape characters are handled.
                 */
 
-                std::string str_const = replace_escape_chars(yytext);
-
-                yylval.str = std::make_unique(std::move(str_const));
+                std::string str_const_heap = new std::string(yytext);
+                *str_const_heap = replace_escape_chars(yytext);
+                
+                /* NOTE: this is planned to be changed over to move semantics */
+                yylval.str = str_const_heap;
                 return STRING_CONST;
 
 }
@@ -218,14 +250,30 @@ ALPHA_CHARACTER [\._{LETTER}]
     
    /* There's no escape characters to swap
       per the grammar, so just transform to_lower. 
-      Eh identifiers are case-insensitive. */
-
-   std::transform(identifier.begin(), identifier.end(), identifier.begin(), [](unsigned char c) {
-     return std::tolower(c);
-   })
+      Eh identifiers are case-insensitive. 
+      -- EXCEPT in the case of either .Args(n) .Nargs()
+      -- These are no-mangle explicitly such that their original functionality
+         can be emulated as closely as possible. */
+   
+   std::string_view arg_test{ARGS, ARGS_LEN};
+   std::string_view narg_test{NARGS, NARGS_LEN};
+    
+    /* Check whether we have a match with Arg or Narg.
+       If we do not, then it's a "regular" identifier that can
+       be mangled into lowercase 
+     */
+   if (arg_test != identifier && narg_test != identifier) {
+     std::transform(identifier.begin(), identifier.end(), identifier.begin(), [](unsigned char c) {
+       return std::tolower(c);
+     })
+   }
+    
+   std::string idt_heap = new std::string(identifier);
  
-   // Move the string struct to the heap before returning.
-   yylval.str = std::make_unique(std::move(identifier));
+   /* Move the string struct to the heap before returning. 
+      TODO: swap to unique_ptr and move semantics (bison).
+   */
+   yylval.str = idt_heap;
    return IDENTIFIER;
 
 }

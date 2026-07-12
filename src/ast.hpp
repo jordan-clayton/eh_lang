@@ -7,6 +7,10 @@
 
 using LLVMValue = llvm::Value;
 
+static constexpr auto FFI_PREFIX = "c_";
+static constexpr auto FFI_PREFIX_LEN =
+    std::char_traits<char>::length(FFI_PREFIX);
+
 // TODO: until the implementation is known to be correct and can compile
 // a correctly written eh_program, the codegen should
 // explicitly assert invariants littered through these class definitions.
@@ -119,11 +123,53 @@ class ASTFnDefn : public ASTStatement {
   std::vector<std::unique_ptr<ASTExpr>> m_args;
   std::unique_ptr<ASTStatement> m_block;
 
+  // Same comment as above - these two AST nodes need to agree on the ffi
+  // mechanisms.
+  // At codegen time, inject the first two arguments as: arg1 ->
+  // m_args.len();  ** call this .Nargs() arg2 -> the llvm::Argument* of the
+  // first of m_args. ** call this .Arg
+  //
+  // NOTE TWICE: at the moment the idea for libc linking is to enforce an
+  //             external syntactical convention e.g. c_printf c_malloc, etc.
+  //             or: ffi_printf ffi_malloc, etc.
+  //             ->further noodling is required -- (i.e. expect to have to
+  //             change).
+  //             -> I think since all ffi is easiest to do through libc,
+  //                a c_prefix is easiest.
+  //
+  //
+  //             ** I think at this time that's the easiest way to recognize and
+  //             deal with foreign functions.
+  //             ** On a foreign function -> don't inject .Nargs and .Arg()
+  //
+  // NOTE THRICE: Mangle .Arg(n) during lexing to be .Arg[n] (or just return an
+  //              ASTWordDeref)
+  //
+  // NOTE QUATORCE: c_prefixed functions -written- in Eh are called with
+  // C's calling conventions (except the variadic argument thing),
+  // can be linked with C -> which means this can then do ffi with
+  // other languages (albeit it'll be very difficult).
+  //
+  // I think it suffices to just mention: when exposing eh code to be called in
+  // c, - you must respect c's calling conventions and send the exact number of
+  // args -
+  bool m_ffi = false;
+
 public:
   ASTFnDefn(const std::string &name, std::vector<std::unique_ptr<ASTExpr>> args,
             std::unique_ptr<ASTStatement> block)
       : ASTStatement{ASTType::ASTFnDefn}, m_name{name}, m_args{args},
-        m_block{std::move(block)} {}
+        m_block{std::move(block)} {
+
+    if (m_name.size() < FFI_PREFIX_LEN) {
+      return;
+    }
+    // NOTE: if moving to C++ 20, this can call std::starts_with()
+    // (But this is probably how starts_with() is implemented in the stdlib
+    // anyway,
+    //   so this is fine--at most it's going to be a single 4-byte comparison)
+    m_ffi = m_name.rfind(FFI_PREFIX, 0) == 0;
+  }
 
   LLVMValue *codegen() override;
 };
@@ -198,6 +244,29 @@ public:
 // --> assignment can be part of this, as with augmented assignment.
 // it just needs to be handled internally
 // -> see kaleidoscope pt 7.
+// -> NOTE** when parsing is fully implemented, identifier information
+//    from auto/extern decls need to be tracked.
+//
+//    - Check whether they're identifiers (this is baked into the
+//    classes)
+//    - If both lhs and rhs are pointers (arr/str, arr/str), this is UB.
+//    - If one is an array pointer, the other is assumed to evaluate to a
+//    number.
+//    - If it's addition/subtraction, the non word pointer has to
+//      be corrected (i.e. multiplied by the word size).
+//    - The easiest thing to do here (since I'm not handwriting the asm)
+//      is to inject an ASTBinop (mul) into the rhs, call its codegen()
+//      and -then- do the addition codegen.
+//    - LLVM -should- be able to recognize this pattern when it lowers
+//      down (and then further optimized)
+//    - If this were done by hand, this would amount to:
+//        -> move lhs into rax
+//        -> add rax ( rhs evaluated value ) * word_size
+//        -> ...
+//      -> Or with more knowledge (look ahead into the tree)
+//        -> move [lhs + rhs * word_size] into rax.
+//    - String pointers are byte-reference, so there's no pointer arithmetics.
+//
 class ASTBinop : public ASTExpr {
   int m_op;
   std::unique_ptr<ASTExpr> m_lhs, m_rhs;
@@ -309,6 +378,16 @@ class ASTUnaryop : public ASTExpr {
 //
 // Whichever is the pointer has to be the base pointer to
 // getElementPtr.
+//
+// -- Or, just interrogate the types
+//    make sure either m_lhs/rhs is the pointer
+//    If the other is a number, a new number with the offset can be codegen'd
+//    If it's not, inject ASTMul.
+//
+// -- I'm not sure whether to skip pointer arithmetic if
+//    one operand is ASTNumber(0) just yet.
+//    --LLVM might detect that and prune it from the optimization pass.
+//
 class ASTWordDeref : public ASTExpr {
   std::unique_ptr<ASTExpr> m_rhs, m_lhs;
 
@@ -385,14 +464,41 @@ public:
 class ASTFnCall : public ASTExpr {
   std::string m_name;
   // At codegen time, inject the first two arguments as:
-  // arg1 -> m_args.len();
-  // arg2 -> the llvm::Argument* of the first of m_args.
+  // arg1 -> m_args.len();  ** call this .Nargs()
+  // arg2 -> the llvm::Argument* of the first of m_args. ** call this .Arg
   // NOTE: the function declaration must also have the same first two arguments
+  //       in the codegen.
+  //
+  // NOTE TWICE: at the moment the idea for libc linking is to enforce an
+  //             external syntactical convention e.g. c_printf c_malloc, etc.
+  //             or: ffi_printf ffi_malloc, etc.
+  //             ->further noodling is required -- (i.e. expect to have to
+  //             change).
+  //             -> I think since all ffi is easiest to do through libc,
+  //                a c_prefix is easiest.
+  //
+  //             ** I think at this time that's the easiest way to recognize and
+  //             deal with foreign functions.
+  //             ** On a foreign function -> don't inject .Nargs and .Arg()
+  //
+  // NOTE THRICE: Mangle .Arg(n) during lexing to be .Arg[n] (or just return an
+  //              ASTWordDeref)
   std::vector<std::unique_ptr<ASTExpr>> m_args;
+  bool m_ffi = false;
 
 public:
   ASTFnCall(const std::string &name, std::vector<std::unique_ptr<ASTExpr>> args)
-      : ASTExpr{ASTType::ASTFnCall}, m_name{name}, m_args{std::move(args)} {}
+      : ASTExpr{ASTType::ASTFnCall}, m_name{name}, m_args{std::move(args)} {
+
+    if (m_name.size() < FFI_PREFIX_LEN) {
+      return;
+    }
+    // NOTE: if moving to C++ 20, this can call std::starts_with()
+    // (But this is probably how starts_with() is implemented in the stdlib
+    // anyway,
+    //   so this is fine--at most it's going to be a single 4-byte comparison)
+    m_ffi = m_name.rfind(FFI_PREFIX, 0) == 0;
+  }
   LLVMValue *codegen() override;
 };
 
@@ -402,6 +508,14 @@ class ASTNumber : public ASTExpr {
 
 public:
   ASTNumber(size_t val) : ASTExpr{ASTType::ASTNumber}, m_val{val} {}
+  LLVMValue *codegen() override;
+};
+
+class ASTByte : public ASTExpr {
+  int8_t m_byte;
+
+public:
+  ASTByte(int8_t byte) : ASTExpr{ASTType::ASTByte}, m_byte{byte} {}
   LLVMValue *codegen() override;
 };
 
@@ -422,15 +536,15 @@ public:
   LLVMValue *codegen() override;
 };
 // This is for holding input/output operands.
-class ASTTwitOps : public ASTExpr {
+class ASTTwitOp : public ASTExpr {
   // m_constraint is expected to be of type ASTStringConst
   // m_identifier is expected to be a VariableExpr.
   std::unique_ptr<ASTExpr> m_constraint, m_identifier;
 
 public:
-  ASTTwitOps(std::unique_ptr<ASTExpr> constraint,
-             std::unique_ptr<ASTExpr> identifier)
-      : ASTExpr{ASTType::ASTTwitOps}, m_constraint{std::move(constraint)},
+  ASTTwitOp(std::unique_ptr<ASTExpr> constraint,
+            std::unique_ptr<ASTExpr> identifier)
+      : ASTExpr{ASTType::ASTTwitOp}, m_constraint{std::move(constraint)},
         m_identifier{std::move(identifier)} {}
   LLVMValue *codegen() override;
 };
@@ -448,8 +562,13 @@ public:
 //
 //   - This can be enforced in parsing.
 //
+//   - FURTHER NOTE: The type information:
+//     Array/Scalar/String should be tracked during parsing.
+//     --> arrays index and dereference by word.
+//     --> strings index and dereference by byte.
+//     --> this presents a problem -only- for arrays.
 class ASTAuto : public ASTStatement {
-  // These are expected to be of type ASTVariableStatement
+  // These can be ASTScalarVariable, ASTArray, ASTString.
   std::vector<std::unique_ptr<ASTStatement>> m_names;
 
 public:
@@ -459,7 +578,42 @@ public:
 };
 
 class ASTExtern : public ASTStatement {
-  // These are also expected to be of type ASTVariableStatement,
+  // These are also going to be parsed as
+  // ASTScalarVariable.
+  //
+  // ** Extern was -originally- used for accessing global scope data.
+  //
+  // Relocatable (and linkable) object code didn't really... exist at the time,
+  // to my knowledge, anyway.
+  //
+  // What I figure was probably done, was a full re-compilation of the program
+  // imported by manifests (macros), where everything eventually just got
+  // processed and spit out into a single binary.
+  //
+  // That's less fun, and it should be possible to link the code together
+  // with a little care:
+  //
+  // -- I'm not 100% sure of what to do just yet, but this codegen
+  //    might get a little tricky.
+  //
+  // -- C-ffi is expected to be prefixed with c_fname,
+  //    but I'm not sure whether function type information needs to be known
+  //    or compiled into llvm.
+  //
+  // -- It's probably smartest to track this during parsing,
+  //    recognize when it's a function call, and update the extern metadata
+  //
+  //  -> This can then be queried at codegen time to make the appropriate
+  //  decision
+  //
+  // -- Eh functions only have a single datatype (size_t)
+  //    so this will be easier to resolve.
+  //
+  // -- C functions, I -think- the signature can actually be retrieved
+  //    with llvm::TargetLibraryInfo -> getLibFunc(str)...
+  //    should return the information required for codegen.
+  // ** TODO: research this.
+  //
   std::vector<std::unique_ptr<ASTStatement>> m_names;
 
 public:
@@ -641,22 +795,25 @@ public:
 // --> again, consider desugaring to an if-else block, because select semantics
 // don't really jive with a jump table.
 class ASTWordCase : public ASTStatement {
-  // TODO: this should probably actually be a vector ->
-  // The grammar permits fallthrough case-matching by default.
-  std::unique_ptr<ASTExpr> m_min, m_max;
-  // This can probably be handled properly in parsing.
-  // -> this is probably a good candidate for shared_ptr
-  //
-  // Alternatively -> vector of std::pair(min, max) for fallthrough cases,
-  // Then this flattens to a single block per set of valid case matches.
-  // i.e. turns into a bunch of -OR's- whose lhs/rhs are icmps.
+
+  std::vector<std::unique_ptr<std::pair<ASTExpr, ASTExpr>>> m_cmps;
   std::unique_ptr<ASTStatement> m_block;
 
 public:
-  ASTWordCase(std::unique_ptr<ASTExpr> min, std::unique_ptr<ASTExpr> max)
-      : ASTStatement{ASTType::ASTWordCase}, m_min{std::move(min)},
-        m_max{std::move(max)} {}
+  ASTWordCase(std::unique_ptr<std::pair<ASTExpr, ASTExpr>> min_max)
+      : ASTStatement{ASTType::ASTWordCase}, m_cmps{std::move(min_max)} {}
   LLVMValue *codegen() override;
+
+  // Like with String cases, this constructor is probably only
+  // useful for creating test-cases. Per the parsing algorithm as written thus
+  // far this really doesn't make a lot of sense.
+  explicit ASTWordCase(
+      std::vector<std::unique_ptr<std::pair<ASTExpr, ASTExpr>>> cmps)
+      : ASTStatement{ASTType::ASTWordCase}, m_cmps{std::move(cmps)} {}
+
+  void add_case(std::unique_ptr<std::pair<ASTExpr, ASTExpr>> cmp) {
+    m_cmps.push_back(std::move(cmp));
+  }
 };
 
 // Since the cases here -have- to be constant strings,
@@ -689,20 +846,42 @@ public:
 };
 
 class ASTStringCase : public ASTStatement {
-  std::unique_ptr<ASTExpr> m_cmp;
-  // Per above: this can probably be handled properly in parsing.
-  // -> this is probably a good candidate for shared_ptr
-  // SEE: ASTWordCase -> fallthrough model should be reversed,
-  // -- I think m_cmp should be a vector of m_cmps that share a single
-  // unique pointer instead
-  // (it should make parsing easier to do it that way).
+  std::vector<std::unique_ptr<ASTExpr>> m_cmps;
   std::unique_ptr<ASTStatement> m_block;
 
 public:
+  // This constructor takes in a -single- case-statement pair and creates a
+  // vector of comparisons.
+  // Further cases can be added for fallthrough cases.
   ASTStringCase(std::unique_ptr<ASTExpr> cmp,
                 std::unique_ptr<ASTStatement> block)
-      : ASTStatement{ASTType::ASTStringCase}, m_cmp{std::move(cmp)},
+      : ASTStatement{ASTType::ASTStringCase}, m_cmps{std::move(cmp)},
         m_block{std::move(block)} {}
+
+  // This constructor takes in a vector of case-statement comparisons as well as
+  // their shared block. I think, based on how the parsing algorithm goes, that
+  // this constructor should be avoided and might go unused.
+  //
+  // However; it might be a good way to create test cases, so for now it will
+  // remain.
+  explicit ASTStringCase(std::vector<std::unique_ptr<ASTExpr>> cmp,
+                         std::unique_ptr<ASTStatement> block)
+      : ASTStatement{ASTType::ASTStringCase}, m_cmps{std::move(cmp)},
+        m_block{std::move(block)} {}
+
+  void add_case(std::unique_ptr<ASTExpr> cmp) {
+    m_cmps.push_back(std::move(cmp));
+  }
+
+  LLVMValue *codegen() override;
+};
+
+class ASTDefaultCase : public ASTStatement {
+  std::unique_ptr<ASTStatement> m_block;
+
+public:
+  ASTDefaultCase(std::unique_ptr<ASTStatement> block)
+      : ASTStatement{ASTType::ASTDefaultCase}, m_block{std::move(block)} {}
   LLVMValue *codegen() override;
 };
 
