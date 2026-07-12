@@ -33,23 +33,25 @@ install: all
 # having to re-look up what I've done here.
 # NTS: $@ = automatic variable for "program name"
 # 	 	 $^ = automatic variable for "all prerequisites"
-parser.cpp: parser.y
-	bison -d -o $(SRC)/$@ $^
 
-parser.hpp: parser.cpp 
+.PHONY: $(SRC)/parser.cpp
+$(SRC)/parser.cpp: $(SRC)/parser.y
+	bison -v -d -o $@ $^
 
-lexer.cpp: lexer.l parser.hpp
-	lex -o $(SRC)/$@ $^
+.PHONY: $(SRC)/parser.hpp
+$(SRC)/parser.hpp: $(SRC)/parser.cpp 
+
+.PHONY: $(SRC)/lexer.cpp
+$(SRC)/lexer.cpp: $(SRC)/lexer.l $(SRC)/parser.hpp
+	lex -o $@ $^
 
 .PHONY: parser
-parser: parser.cpp lexer.cpp
+parser: $(SRC)/parser.cpp $(SRC)/lexer.cpp
 
 # NOTE: This should instead factor out the glob construct into a $(SRCFILES) or similar
 #       when the actual parser is up and running.
-#       .PHONY is not necessarily the most semantically appropriate
-#       (or efficient), but it'll ensure that the code always reflects changes.
 .PHONY: ehlang
-ehlang: parser main.cpp $(BUILD) # pp_parser.cpp pp_lexer.cpp
+ehlang: parser $(SRC)/main.cpp $(BUILD) # pp_parser.cpp pp_lexer.cpp
 	$(CXX) $(LLVM) $(LD_FLAGS) $(CFLAGS) -o $(BUILD)/$@ $(SRC)/*.cpp
 
 # The plan here is to compile the eh stdlib using the eh compiler
@@ -63,5 +65,5 @@ $(BUILD):
 
 .PHONY: clean
 clean:
-	rm -rf *.o *.a *.out $(SRC)/parser.cpp $(SRC)/parser.hpp $(SRC)/lexer.cpp $(BUILD)
+	rm -rf *.o *.a *.out $(SRC)/parser.cpp $(SRC)/parser.hpp $(SRC)/lexer.cpp $(SRC)/parser.output $(BUILD)
 

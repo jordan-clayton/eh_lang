@@ -26,6 +26,10 @@ void process_file(const CompilerContext &ctx, std::string_view file);
 void collect_translation_units(const std::vector<fs::path> &o_files);
 
 extern int yyparse(void);
+// I -assume- this is an integer.
+// This will get fixed later, but yydebug needs to be set for runtime parse
+// debugging
+extern int yydebug;
 
 // ASTProgram is functionally identical to ASTStatementList
 extern ASTStatementList *program;
@@ -57,6 +61,9 @@ int main(int argc, char **argv) {
   // as it cannot compile intermediate object code without access to the
   // system's temporary folder.
   temp_directory = fs::temp_directory_path();
+
+  // Debug mode during parsing
+  yydebug = 1;
 
   // TODO: initialize llvm.
   // TODO: this predicates on the llvm stuff to be implemented, first, lol.

@@ -2,11 +2,15 @@
   #include<iostream>
   #include<memory>
   #include "ast.hpp"
+  /* For runtime debugging. */
+  #define YYDEBUG 1
+
   ASTStatementList *program; /* Root of the final ast */
   extern int yylex();
   /*TODO: look into how to implement yyerror with locations and such.
     Right now, this is very bare-bones. Location data is todo*/
   void yyerror(const char *s) { std::cerr << "ERROR: " << s << std::endl;}
+
 %}
 
 /* NOTE: I think it -should- be possible to handle the manifests (macros)
@@ -65,18 +69,18 @@
 
 /* ALL nonterminals that inherit from ASTExpr should be placed here
    i.e. These result in an actual AST node. */
-%type <expr> ident value lvalue byte_name
+%type <expr> identifier value lvalue byte_name
 /* ALL nonterminals that inherit from ASTSTatement should be placed here
    i.e. These result in an actual AST node. */
-%type <statement> if_stmt fn_decl transfer_stmt
+%type <statement> if_statement 
 
 /*All nonterminals that evaluate to a vector of ASTExprs should be placed here*/
-%type <exprs> call_args
+%type <exprs> fn_args
 /*All nonterminals that evaluate to a vector of ASTExprs should be placed here*/
 %type <statements> auto_defns_list
 
 /* Anything that returns a literal token up the parse tree should be put here */
-%type <token> binop unop assign
+%type <token> binop unary_op assign
 
 /* NOTE: if the data comes up in its proper type and doesn't need
    further transformation, it doesn't need to be necessarily assigned.
@@ -118,6 +122,8 @@
 %token SELECT CASE DEFAULT RANGE_OP
 /* Interrupt Control */
 %token ENABLE DISABLE
+/* Inline assembly */
+%token TWIT
 /* Assignment */
 %token ASSIGN PLUSEQ MINUSEQ TIMESEQ DIVEQ MODEQ 
 %token RSHIFTEQ LSHIFTEQ ANDEQ XOREQ OREQ
@@ -205,7 +211,7 @@
 */
 %precedence POSTFIX
 
-% start program
+%start program
 
 /* TODO: actual grammar productions (see grammar.txt) 
    The grammar in full uses nonterminals to describe pretty much everthing
@@ -259,13 +265,13 @@ initial_list : { /* NULL */}
              | list { /* NULL */ }
              ;
 
-/* The original grammar is ambiguously both left and right
+ /* The original grammar is ambiguously both left and right
    recursive when it comes to list declarations with the production . */
 list : list_element { }
      | list COMMA list_element { }
      ;
 
-/ * Since the only real datatype in this language is a word, 
+ /* Since the only real datatype in this language is a word, 
     lists can be heterogenously interleaved with string constants,
     and string pointers.
     Static string constants are going to lower down to pointers in
@@ -418,7 +424,7 @@ extern_statement : EXTRN extern_list {
                  std::cout << "Parsed an extrn var declaration!" << std::endl;
                  };
 
-extern_list : identifier : {std::cout << "Parsed extern var!" << std::endl;}
+extern_list : identifier {std::cout << "Parsed extern var!" << std::endl;}
             | extern_list COMMA identifier
             ;
 
@@ -651,7 +657,7 @@ word_case: word_comp COLON statement {
          };
 
   /* This is the w-label grammar piece in the specification, minus the default */
-word_comp: case numeric { 
+word_comp: CASE numeric { 
          /* This returns std::unique_ptr<std::pair<ASTExpr, ASTExpr>> 
             i.e. min = max = numeric.
             --> This has to create a copy (should be trivially copyable)
@@ -662,7 +668,7 @@ word_comp: case numeric {
                 done beforehand (if this AST ends up in an interpreter)
          */
          }
-         | case relational_op numeric {
+         | CASE relational_op numeric {
            /* This has to switch on the relational op
               Semantics are on page 27.
               e.g. case > const :   -> true if select is between const + 1 to max_integer
@@ -673,7 +679,7 @@ word_comp: case numeric {
                  treated like "select in the interval [min, max]"
            */
          }
-         | case numeric RANGE_OP numeric {
+         | CASE numeric RANGE_OP numeric {
            /* This is a simple construction of std::unique_ptr<std::pair<...>>
 
               However, this should also validate that the range is valid.
@@ -695,6 +701,12 @@ word_comp: case numeric {
            */
          }
          ;
+
+relational_op: LT {}
+             | LTEQ {}
+             | GT {}
+             | GTEQ {}
+             ;
 
 iterative_statement: repeat_statement {
                       /* Propagates ASTRepeat */
@@ -725,8 +737,8 @@ for_statement : FOR LMOE loop_ind SEMI value SEMI loop_ind RMOE statement {
                   /* Return ASTFor*/
               }
               ;
-
-loop_int: { /* Null */ } 
+ /* Loop induction vars, both init and incr are just ASTExpr */
+loop_ind: { /* Null */ } 
         | value { /* Propagate ASTExpr */}
         ;
 
@@ -753,9 +765,6 @@ value : LCURLY value RCURLY {}
           /* Same idea as above, but preincrement.
           */
           std::cout << "Parsed a preinc/dec!" << std::endl;
-      }
-      | string_constant {
-        /* Just propagates up*/
       }
       | unary_op %prec UNARY lvalue  {
         /* Returns ASTUnary or AST-> unary_op should return the token.
@@ -795,6 +804,7 @@ value : LCURLY value RCURLY {}
              things, so this is referring to one of:
              numeric or character (byte constant)
              -in memory- byte-constants decay to their ascii value.
+             -- This can be String/Numeric/Byte
           */ 
           }
       ;
@@ -830,8 +840,8 @@ binop: AMP {
      | NEQ {}
      | LT {}
      | GT {}
-     | LEQ {}
-     | GEQ {}
+     | LTEQ {}
+     | GTEQ {}
      | LAND {}
      | LOR {}
      ;

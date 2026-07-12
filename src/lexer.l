@@ -163,6 +163,7 @@ ALPHA_CHARACTER [\._{LETTER}]
 "::"                {yyval.token = RANGE_OP; return RANGE_OP;} 
 "enable"            {return ENABLE;}
 "disable"           {return DISABLE;}
+"twit"              {return TWIT;}
 "="                 {yylval.token = ASSIGN;return ASSIGN;}
 "+="                {yylval.token = PLUSEQ;return PLUSEQ;}
 "-="                {yylval.token = MINUSEQ;return MINUSEQ;}
