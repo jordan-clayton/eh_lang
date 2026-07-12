@@ -13,6 +13,14 @@
 
 %}
 
+ /* TODO: unpack inc_dec and assign into the tree */
+ /* They're losing their precedence rules and bison is getting mad;
+    --This-should- fix the remaining shift/reduce errors
+
+    ** WHEN ** the parser is error-free, process the output and
+    check the parse trees.
+ */
+
 /* NOTE: I think it -should- be possible to handle the manifests (macros)
    as part of the grammar parsing--as far as I know, it's possible to
    use flex states and hijack the token stream during parsing.
@@ -78,7 +86,7 @@
 
 /* ALL nonterminals that inherit from ASTExpr should be placed here
    i.e. These result in an actual AST node. */
-%type <expr> identifier value lvalue byte_name
+%type <expr> identifier value
 /* ALL nonterminals that inherit from ASTSTatement should be placed here
    i.e. These result in an actual AST node. */
 %type <statement> if_statement 
@@ -89,7 +97,7 @@
 %type <statements> auto_defns_list
 
 /* Anything that returns a literal token up the parse tree should be put here */
-%type <token> binop unary_op assign
+%type <token> unary_op assign
 
 /* NOTE: if the data comes up in its proper type and doesn't need
    further transformation, it doesn't need to be necessarily assigned.
@@ -197,15 +205,15 @@
 
 %precedence THEN
 %right ELSE
-%right ASSIGN PLUSEQ MINUSEQ TIMESEQ DIVEQ MODEQ
-%left QUERY
+%right ASSIGN PLUSEQ MINUSEQ TIMESEQ DIVEQ MODEQ LSHIFTEQ RSHIFTEQ ANDEQ XOREQ OREQ
+%right QUERY
 %left LOR
 %left LAND
 %left EQ NEQ GT GTEQ LT LTEQ
 %left PLUS MINUS
 %left ASTR DIV MOD
 %left LSHIFT RSHIFT AMP XOR BITOR
-%precedence UNARY
+%right UNARY LLARRY RLARRY
 /* The specification indicates that array indexing and 
    function calls are also highest precedence.
    Since these are both in the AST, I don't think
@@ -225,9 +233,11 @@
    NTS: remember %prec PRECSYM -after the production rule-
    and before the bison execution block. 
 
-   TODO: add POSTFIX precedence to word-indexing and function calls.
+   * I'm -not- quite sure if bison can have mixed associativity
+   equal precedence rules -> postfix is left-associative,
+   but LMOE/RMOE LCURLY RCURLY are right-associative.
 */
-%precedence POSTFIX
+%right POSTFIX LMOE RMOE LCURLY RCURLY
 
 %start program
 
@@ -248,7 +258,7 @@
 
 %%
 
-/* Top level eh-program */
+  /* Top level eh-program */
 program : module {std::cout << "Parsed a module!" << std::endl;}
         | program module {}
         ;
@@ -437,11 +447,13 @@ auto_size: numeric {
                Which means that auto_size is, in practice,
                declaring the -last valid index of the array-.
                */
-         };
+         }
+         ;
 
 extern_statement : EXTRN extern_list {
                  std::cout << "Parsed an extrn var declaration!" << std::endl;
-                 };
+                 }
+                 ;
 
 extern_list : identifier {std::cout << "Parsed extern var!" << std::endl;}
             | extern_list COMMA identifier
@@ -526,11 +538,12 @@ twit_defn : asm_template COLON output_operands COLON input_operands COLON clobbe
 
               std::cout << "Parsed a twit definition!" << std::endl;
           }
+          ;
 
-/* TODO: this might actually need to be a vector of asm template strings? 
-    I have to double check how llvm/gcc do their inline assembly.
-    -> Or join it when the recursion ends.
-*/
+  /* TODO: this might actually need to be a vector of asm template strings? 
+      I have to double check how llvm/gcc do their inline assembly.
+      -> Or join it when the recursion ends.
+  */
 asm_template: STRING_CONST { std::cout << "Parsed asm template!" << std::endl;}
             ;
 
@@ -777,187 +790,10 @@ loop_ind: { /* Null */ }
   */
 
 value : LMOE value RMOE {}
-      /* 
-         ** the parser has a lot of trouble deducing
-            right after lvalue.
-         ** This may not be the cause
+             /* ASTWordDeref, ASTStringDeref, IDENTIFIER are lvalues. */
 
-          State 117 (shift/reduce)
-          value : lvalue * (good)
-                | lvalue * inc_dec (not good)
-                | lvalue * assign value (also not good)
-
-          State 167 (reduce/reduce)  -> this is a nearly identical state
-          value : lvalue * 
-                | lvalue * inc_dec
-                | inc_dec lvalue *
-                | value * assign_value
-          byte_name: lvalue * LCURLY value RCURLY
-
-          State 168 (reduce/reduce)  -> this is an identical state
-          value : lvalue * 
-                | lvalue * inc_dec
-                | inc_dec lvalue *
-                | value * assign_value
-          byte_name: lvalue * LCURLY value RCURLY
-
-          
-          value : lvalue *
-                | lvalue * inc_dec
-                | unary_op lvalue *
-                | lvalue * assign value
-          
-          I'm not -super- familiar with LR(1) parsing, and whether the above information
-          is particularly illuminating other than a hunch that "value"
-          needs to be doing less heavy lifting here.
-
-          Considering that value binop value is both left and right recursive, 
-          I'm inclined to think that perhaps that might be the source of the issue
-          (if not only, then just a major one)
-
-          ** Productions of the form A a A are ambiguous.
-              -> the codegen for this will probably still be okay,
-                 but the grammar itself should be corrected.
-              -> Or force bison to evaluate A a A by the specsheet.
-                
-      */
-      | lvalue {}
-        /* byte_name: lvalue { value } */
-        /* Technically, byte_name itself could be an lvalue
-            -> this -may- end up helping resolve the grammar ambiguity I cannot
-               yet find. */
-      | byte_name {}
-        /* NOTE: I don't think this language had a notion of 
-           function pointers, but this could be changed from identifier
-           to lvalue.
-        */
-      | identifier LMOE arg_list RMOE %prec POSTFIX{ 
-        /* This has to return ASTFnCall 
-           The constructor will check for name mangling for c_functions.
-           The .Nargs/.Args() functions will get replaced before codegen.
-           -- I don't believe this language ever had function pointers
-           -- but if it did, this will need to have lvalue on lhs
-              and some modifications to the AST.
-        */
-        std::cout << "Parsed a fncall!" << std::endl;
-      }
-
-      | lvalue inc_dec %prec POSTFIX { 
-          /* This is postinc/dec -> return ASTPost...
-             inc_dec should return the token, so that this code can branch.
-          */
-          std::cout << "Parsed a postinc/dec!" << std::endl;
-      }
-      | inc_dec lvalue %prec UNARY {
-
-          /* Same idea as above, but preincrement.
-          */
-          std::cout << "Parsed a preinc/dec!" << std::endl;
-      }
-      | unary_op lvalue %prec UNARY {
-        /* Returns ASTUnary or AST-> unary_op should return the token.
-            branch on unary_op
-        */
-        std::cout << "Parsed a unary expr " << $1 << " !" << std::endl;
-      }
-       /* NOTE: The LHS has to be lvalue, or this is illegal */
-      | value binop value {
-        /* This has to return ASTBinop */
-        std::cout << "Parsed a binop!" << std::endl;
-      }
-      | value QUERY value COLON value {
-        /* Transforms into ASTIf*/
-        std::cout << "Parsed a ternary!" << std::endl;
-      }
-      /* This -may- be causing issue, since byte-name can be lvalue. */
-      | lvalue assign value {
-        /* ASTBinop */
-        std::cout << "Parsed assignment!" << std::endl;
-      }
-       /* I'm not quite sure why this can't resolve the
-          ambiguity here. (byte-name/byte-name ASSIGN value)
-          It might be because byte_name is: 
-            identifier { val } which is explicitly more than 1 token.
-
-          -- But it's more likely the ambiguous recursion
-             littered throughout this first-pass recording of the grammar.
-       */
-      | byte_name ASSIGN value {
-
-        /* ASTBinop -> until it needs to be handled separately from
-           word assignment.
-           byte_name has to be ASTStringDeref (returns i8)
-
-           Value -has- to resolve to ASTByte or (ASTByte + ASTByte)
-           *signed arithmetic on bytes is defined, but
-           numeric literals all parse as words (size_t).
-
-         */
-         std::cout << "Parsed byte assignment!" << std::endl;
-
-      }
-      | constant { 
-          /* constant-token in grammar.txt.
-             The specification uses "constant" to mean multiple different
-             things, so this is referring to one of:
-             numeric or character (byte constant)
-             -in memory- byte-constants decay to their ascii value.
-             -- This can be String/Numeric/Byte
-          */ 
-          }
-      ;
-
-inc_dec: INC {}
-       | DEC {}
-       ;
- /* NOTE: the dereference operator is factored out of unary operations
-    it -is- a unary (technically), but it's handled specificially in
-    lvalue.
- */
-unary_op: AMP {}
-        | MINUS {}
-        | LNOT {}
-        | BITNOT {}
-        ;
-
-binop: AMP { 
-     /* These return the token value
-        This is "BITAND" in this context.
-     */
-     }
-     | BITOR  {}
-     | XOR {}
-     | LSHIFT {}
-     | RSHIFT {}
-     | ASTR { /* Multiplication  */}
-     | DIV {}
-     | MOD {}
-     | PLUS {}
-     | MINUS {}
-     | EQ {}
-     | NEQ {}
-     | LT {}
-     | GT {}
-     | LTEQ {}
-     | GTEQ {}
-     | LAND {}
-     | LOR {}
-     ;
-
-assign: ASSIGN {}
-      | PLUSEQ {}
-      | MINUSEQ {}
-      | TIMESEQ {}
-      | DIVEQ {}
-      | MODEQ {}
-      | LSHIFTEQ {}
-      | RSHIFTEQ {}
-      | ANDEQ {}
-      | XOREQ {}
-      | OREQ {}
-      ;
-
-lvalue: identifier {}
+      /* These next three rules are lvalues (in addition to byte_name) */
+      | identifier {}
       | ASTR value %prec UNARY { 
       /* This -has- to be treated as an Array (word) dereference.
          Per the specification, an Eh pointer is either an Eh address
@@ -976,19 +812,17 @@ lvalue: identifier {}
       |  /* NOTE: THE PARSING ERROR MAY HAVE SOMETHING TO DO WITH THIS.
             - It may not though.
       */
-      value LLARRY value RLARRY {
+      value LLARRY value RLARRY %prec POSTFIX {
         /* This is ASTWordDeref(valuelhs , valuerhs) */
         std::cout << "Parsed a word index operation!" << std::endl; 
       }
       ;
 
- /* Byte name -has- to be a string dereference 
-    NOTE: this is -technically- lvalue,
-    but the grammar rules should make it such that it's
-    fairly intentional to abuse strings, and so it shouldn't
-    be factored in.
- */
-byte_name: lvalue LCURLY value RCURLY %prec POSTFIX {
+        /* byte_name: value { value } */
+        /* Technically, byte_name itself could be an lvalue
+            -> this -may- end up helping resolve the grammar ambiguity I cannot
+               yet find. */
+      | value LCURLY value RCURLY %prec POSTFIX {
         /* This is ASTStringDeref (byte indexing)
            Per above -> this is the only way to work with bytes from a pointer.
 
@@ -1004,6 +838,192 @@ byte_name: lvalue LCURLY value RCURLY %prec POSTFIX {
         std::cout << "Parsed a string index operation!" << std::endl;
          }
         ;
+        /* NOTE: I don't think this language had a notion of 
+           function pointers, but this could be changed from identifier
+           to lvalue.
+        */
+
+      | value LMOE arg_list RMOE %prec POSTFIX{ 
+        /* NOTE: this has to explicitly check and make sure
+           that the first argument is an lvalue.
+           ASTWordDeref, ASTStringDeref, IDENTIFIER are lvalues.
+          
+        */
+        /* This has to return ASTFnCall 
+           The constructor will check for name mangling for c_functions.
+           The .Nargs/.Args() functions will get replaced before codegen.
+           -- I don't believe this language ever had function pointers
+           -- but if it did, this will need to have lvalue on lhs
+              and some modifications to the AST.
+        */
+        std::cout << "Parsed a fncall!" << std::endl;
+      }
+
+      | value inc_dec %prec POSTFIX { 
+          /* This is postinc/dec -> return ASTPost...
+             inc_dec should return the token, so that this code can branch.
+          */
+          std::cout << "Parsed a postinc/dec!" << std::endl;
+      }
+      | inc_dec value %prec UNARY {
+
+          /* Same idea as above, but preincrement.
+          */
+          std::cout << "Parsed a preinc/dec!" << std::endl;
+      }
+      | unary_op value %prec UNARY {
+        /* Returns ASTUnary or AST-> unary_op should return the token.
+            branch on unary_op
+        */
+        std::cout << "Parsed a unary expr " << $1 << " !" << std::endl;
+      }
+        /* BINOPS: These can't be factored into a nonterminal or precedence rules break.  */
+      | value AMP value {
+        /* This has to return ASTBinop */
+        std::cout << "Parsed a binop BITAND!" << std::endl;
+      }
+      | value BITOR value {
+        /* This has to return ASTBinop */
+        std::cout << "Parsed a binop BITOR!" << std::endl;
+
+      }
+      | value XOR value {
+        /* This has to return ASTBinop */
+        std::cout << "Parsed a binop XOR!" << std::endl;
+
+      }
+      | value LSHIFT value {
+        /* This has to return ASTBinop */
+        std::cout << "Parsed a binop LSHIFT!" << std::endl;
+
+      }
+
+      | value RSHIFT value {
+        /* This has to return ASTBinop */
+        std::cout << "Parsed a binop RSHIFT!" << std::endl;
+
+      }
+      | value ASTR value {
+        /* This has to return ASTBinop */
+        std::cout << "Parsed a binop MUL!" << std::endl;
+      }
+      | value DIV value {
+        /* This has to return ASTBinop */
+        std::cout << "Parsed a binop DIV!" << std::endl;
+      }
+
+      | value MOD value {
+        /* This has to return ASTBinop */
+        std::cout << "Parsed a binop MOD!" << std::endl;
+      }
+
+      | value PLUS value {
+        /* This has to return ASTBinop */
+        std::cout << "Parsed a binop PLUS!" << std::endl;
+      }
+
+      | value MINUS value {
+        /* This has to return ASTBinop */
+        std::cout << "Parsed a binop MINUS!" << std::endl;
+      }
+
+      | value EQ value {
+        /* This has to return ASTBinop */
+        std::cout << "Parsed a binop EQ!" << std::endl;
+      }
+
+      | value NEQ value {
+        /* This has to return ASTBinop */
+        std::cout << "Parsed a binop NEQ!" << std::endl;
+      }
+      | value LT value {
+        /* This has to return ASTBinop */
+        std::cout << "Parsed a binop LT!" << std::endl;
+      }
+      | value GT value {
+        /* This has to return ASTBinop */
+        std::cout << "Parsed a binop GT!" << std::endl;
+      }
+
+      | value LTEQ value {
+        /* This has to return ASTBinop */
+        std::cout << "Parsed a binop LTEQ!" << std::endl;
+      }
+
+      | value GTEQ value {
+        /* This has to return ASTBinop */
+        std::cout << "Parsed a binop GTEQ!" << std::endl;
+      }
+
+      | value LAND value {
+        /* This has to return ASTBinop */
+        std::cout << "Parsed a binop LAND!" << std::endl;
+      }
+
+      | value LOR value {
+        /* This has to return ASTBinop */
+        std::cout << "Parsed a binop LOR!" << std::endl;
+      }
+
+      | value QUERY value COLON value {
+        /* Transforms into ASTIf*/
+        std::cout << "Parsed a ternary!" << std::endl;
+      }
+
+      /* NOTE: this must explicitly check for valid lvalues
+         on the LHS 
+         FURTHERMORE:
+          if value is lvalue and of type ASTStringDeref
+          then assign -must- be ASSIGN.
+          Otherwise it's a language violation.
+         */
+         
+      | value assign value {
+        /* ASTBinop */
+        std::cout << "Parsed assignment!" << std::endl;
+      }
+
+      | constant { 
+          /* constant-token in grammar.txt.
+             The specification uses "constant" to mean multiple different
+             things, so this is referring to one of:
+             numeric or character (byte constant)
+             -in memory- byte-constants decay to their ascii value.
+             -- This can be String/Numeric/Byte
+          */ 
+          }
+      ;
+
+ /* TODO: these lose their precedence rules during nonterminal evaluation 
+    They need to be explicitly written out in the grammar :(
+  */
+inc_dec: INC {}
+       | DEC {}
+       ;
+ /* NOTE: the dereference operator is factored out of unary operations
+    it -is- a unary (technically), but it's handled specificially in
+    lvalue.
+ */
+unary_op: AMP {}
+        | MINUS {}
+        | LNOT {}
+        | BITNOT {}
+        ;
+ /* TODO: these lose their precedence rules during nonterminal evaluation 
+    They need to be explicitly written out in the grammar :(
+  */
+assign: ASSIGN {}
+      | PLUSEQ {}
+      | MINUSEQ {}
+      | TIMESEQ {}
+      | DIVEQ {}
+      | MODEQ {}
+      | LSHIFTEQ {}
+      | RSHIFTEQ {}
+      | ANDEQ {}
+      | XOREQ {}
+      | OREQ {}
+      ;
 
 arg_list: { /* Null */}
         | fn_args { /* 
@@ -1012,7 +1032,8 @@ arg_list: { /* Null */}
             The pain.
         */
           std::cout << "Parsed function args!" << std::endl;
-        };
+        }
+        ;
 
 
 fn_args: value { 
@@ -1055,6 +1076,7 @@ numeric: NUMBER {
        /* This returns ASTNumber */
        std::cout << "Parsed a number: " << $1 << "!" << std::endl;
        }
+       ;
 
 identifier : IDENTIFIER {
             /* There is no ASTIdent or similar, since it's not quite
