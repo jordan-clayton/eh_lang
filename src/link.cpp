@@ -82,7 +82,7 @@ int link_program(CompilerContext const &ctx,
 #include <unistd.h>
 #include <vector>
 
-extern char **envars;
+extern char **environ;
 
 // TODO: look into this a bit further --> I think this is how to run a
 // subprocess via C++, but I'm not sure. It's been a while since I've done any
@@ -113,7 +113,7 @@ int link_program(CompilerContext const &ctx,
   pid_t pid;
   // Spawn the process.
   int status =
-      posix_spawnp(&pid, argv[0], nullptr, nullptr, argv.data(), envars);
+      posix_spawnp(&pid, argv[0], nullptr, nullptr, argv.data(), environ);
 
   // Failed to spawn.
   if (status != 0) {

@@ -1,6 +1,7 @@
 %{
   #include<iostream>
   #include<memory>
+  #include<vector>
   #include "ast.hpp"
   /* For runtime debugging. */
   #define YYDEBUG 1
@@ -9,7 +10,7 @@
   extern int yylex();
   /*TODO: look into how to implement yyerror with locations and such.
     Right now, this is very bare-bones. Location data is todo*/
-  void yyerror(const char *s) { std::cerr << "ERROR: " << s << std::endl;}
+  void yyerror(const char *s) { std::cerr << "PARSE ERROR: " << s << std::endl;}
 
 %}
 
@@ -42,18 +43,9 @@
   */
 
 %union{
-  /*I'm not quite sure whether the base-base class needs to really be here */
-  AST *ast;
+  AST *ast; 
   ASTExpr *expr;
   ASTStatement *statement;
-  /*This could just fold into ASTStatement*, but I think keeping it explicit
-    is easier to reason about.  This may change, but for now, keep as is.
-
-    NOTE: this has to be a raw pointer, since it's going to be
-    read and deleted from main 
-    (to get the AST over to the processing driver)
-    It will be written into here.
-    */
   ASTStatementList* statement_list;
   std::vector<std::unique_ptr<ASTExpr>> *exprs;
   std::vector<std::unique_ptr<ASTStatement>> *statements;
@@ -72,13 +64,13 @@
 %}
 
 
-/* NONTERMINALS */
+  /* NONTERMINALS */
 
-/*NOTE: program -could- be upcasted to ASTStatement.
-  For now, this is easier to reason about,
+  /*NOTE: program -could- be upcasted to ASTStatement.
+    For now, this is easier to reason about,
 
-  But it should probably be swapped over to unique pointer.
-*/
+    But it should probably be swapped over to unique pointer.
+  */
 %type <statement_list> program
 
 /* ALL nonterminals that inherit from ASTExpr should be placed here
@@ -96,7 +88,7 @@
 /* Anything that returns a literal token up the parse tree should be put here */
 %type <token> unary_op
 
-/* NOTE: if the data comes up in its proper type and doesn't need
+  /* NOTE: if the data comes up in its proper type and doesn't need
    further transformation, it doesn't need to be necessarily assigned.
    Bison will call $$ = $1 if it's not assigned.
    */
@@ -260,7 +252,7 @@
 
   /* Top level eh-program */
 program : module {std::cout << "Parsed a module!" << std::endl;}
-        | program module {}
+        | program module {std::cout << "Parsed multiple modules!" << std::endl;}
         ;
 
 module : external {std::cout << "Parsed a global variable!" << std::endl;}
@@ -291,7 +283,7 @@ initial_string : {/* NULL */}
                ;
 
 initial_list : { /* NULL */}
-             | list { /* NULL */ }
+             | list { }
              ;
 
  /* The original grammar is ambiguously both left and right
@@ -318,40 +310,41 @@ function : identifier LMOE param_list RMOE statement {
         }
         ;
 
-param_list : { /* Null*/ }
-        QUERY {
-
+param_list : {  /* Null*/
+            std::cout << "This function has no arguments" << std::endl;
+           }
+        | QUERY {
         /* I am not completely confident that this is the proper semantics
            of this operator, but it's my going hypothesis.
-
            */
         std::cout << 
         "Parsed a function stack-frame warning argument!" <<std::endl;
         }
         formal_param_list { /* A list of identifier parameters */ }
         ;
+        
 
-  /* The caller is not required to adhere to the formal parameter list,
-     They may supply -fewer- OR -more- arguments than the parameter list.
-     This is not abundantly clear within a modern computing context (see section 9),
+    /* The caller is not required to adhere to the formal parameter list,
+       They may supply -fewer- OR -more- arguments than the parameter list.
+       This is not abundantly clear within a modern computing context (see section 9),
 
-     but I believe this is to be interpreted as though -all- functions are variadic.
-     
-     The query operator is more of a "warning" that the stack might grow very large,
-     and shouldn't be called by a user on a machine with extremely limited stack
-     space.
+       but I believe this is to be interpreted as though -all- functions are variadic.
+       
+       The query operator is more of a "warning" that the stack might grow very large,
+       and shouldn't be called by a user on a machine with extremely limited stack
+       space.
 
-     In practice, per my limited knowledge of Thoth and Eh,
-     the semantics and conventions are that functions can have an
-     arbitrary stack of arguments, and that the parameter list
-     is just to access variables by names instead of having
-     to keep track of (and access) positional arguments by
-     .Arg(n)/.Nargs()--for convenience;
-     
-     I bet that, in its day, this sort of thing felt like 
-     --pure luxury--, and I think that's really cool.
-      - 
-     */
+       In practice, per my limited knowledge of Thoth and Eh,
+       the semantics and conventions are that functions can have an
+       arbitrary stack of arguments, and that the parameter list
+       is just to access variables by names instead of having
+       to keep track of (and access) positional arguments by
+       .Arg(n)/.Nargs()--for convenience;
+       
+       I bet that, in its day, this sort of thing felt like 
+       --pure luxury--, and I think that's really cool.
+        - 
+       */
 formal_param_list : identifier {}
                | formal_param_list identifier {}
                ;
@@ -380,15 +373,17 @@ statement : simple_statement SEMI {
           }
           | alternative_statement { /* For control flow: if/select */ }
           | iterative_statement { /* For loops */ }
-          | label COLON statement { 
+
+          | identifier COLON statement { 
               /* For GOTO.  
                  This has to return ASTLabel */
               std::cout << "Parsed a label declaration" <<std::endl;}
+           ;
           | SEMI { /* The empty statement is a valid statement. */}
           ;
 
 statement_list : statement {}
-               | statement_list statement {}
+               | statement_list statement { /*  */}
                ;
 
 simple_statement : decl_statement {}
@@ -414,7 +409,8 @@ simple_statement : decl_statement {}
                  | twit_statement {
                     /* Used for inline assembly. */
                  }
-                 ;
+                
+                | value { /* An rvalue; is a statement */}
 
 decl_statement: auto_statement {}
               | extern_statement {}
@@ -422,7 +418,8 @@ decl_statement: auto_statement {}
 
 auto_statement: AUTO auto_defns_list {
               std::cout << "Parsed an autovar declaration!" << std::endl;
-              };
+              }
+              ;
 
 auto_defns_list: auto_var { std::cout << "Parsed auto var!" << std::endl;}
                | auto_defns_list COMMA auto_var {}
@@ -481,7 +478,7 @@ transfer_statement : goto_statement {
                    }
                    ;
 
-goto_statement: GOTO label { 
+goto_statement: GOTO identifier { 
                 std::cout << "Parsed a goto statement!" << std::endl;
               }
               ;
@@ -501,13 +498,7 @@ return_statement: RETURN {}
                 | RETURN LMOE value RMOE {}
                 ;
 
-label: identifier {
-     /* This should only propagate the identifier string. */
-        std::cout << "Parsed a label!" << std::endl;
-     }
-     ;
-
-/* This has to return ASTInterruptControl */
+  /* This has to return ASTInterruptControl */
 interrupt_control_statement: ENABLE {
               std::cout << "Parsed enable statement!"  << std::endl;
                            }
@@ -627,8 +618,11 @@ string_case: CASE STRING_CONST COLON statement {
                  If it's ASTStringCase, add STRING_CONST to its names.
                  .add_case(..).
 
-                 If it's ASTDefault, propagate upward; anything that falls through
-                 into its default case doesn't need to be evaluated.
+                 If it's ASTDefault, the final string_case
+                 is the default case and must therefore have the
+                 statement.
+                 
+                 Construct a new ASTStringCase from the default one.
              */
            }
            | DEFAULT COLON statement {
@@ -676,18 +670,17 @@ word_case: word_comp COLON statement {
 
                If it's ASTWordCase, add the std::unique_ptr<std::pair<ASTExpr, ASTExpr>>
                to the RHS' word-case vector with .add_case(...) and bubble it up.
-
-               If it's ASTDefault, just propagate it upward -- anything falling through
-               to the default case doesn't need evaluating.
-
-               (And if someone -starts- with a default case in their switch case,
-                they've violated an implied semantic rule of the language.)
+              
+               If it's ASTDefault, then it's known to be at the very end of
+               the word_case list -> consume the ASTDefault node and pass it in
+               to the ASTWordCase constructor.
 
             */ 
          }
          | DEFAULT COLON statement {
            /* This has to retur ASTDefault.  */
-         };
+         }
+         ;
 
   /* This is the w-label grammar piece in the specification, minus the default */
 word_comp: CASE numeric { 
@@ -730,7 +723,6 @@ word_comp: CASE numeric {
               --> ***Still return the ASTNode***
                   --> either prune at codegen time, or compile it to llvm 
                       and let llvm's optimizer prune out the dead code.
-
            */
          }
          ;
@@ -775,26 +767,12 @@ loop_ind: { /* Null */ }
         | value { /* Propagate ASTExpr */}
         ;
 
-  /*  <value> has rvalue semantics.
-      NOTE: There are a lot of shift/reduce and reduce/reduce
-      errors all around here.
-      
-      This requires closer attention--it's probably something silly
-      ** value ** has been adapted from the spec using additional
-      information from B
-      (since it uses value for everything that's effectively rvalue)
-
-      There is probably a very obvious error I'm just not yet noticing.
-      Once the ambiguity is pinpointed, things should hopefully
-      clean up.
-  */
+        /* <value> is essentially equivalent to B's rvalue semantics. */
 
 value : LMOE value RMOE {}
              /* ASTWordDeref, ASTStringDeref, IDENTIFIER are lvalues. */
-
       /* These next three rules are lvalues (in addition to byte_name) */
       | identifier {}
-
       | ASTR value %prec UNARY { 
       /* This -has- to be treated as an Array (word) dereference.
          Per the specification, an Eh pointer is either an Eh address
@@ -810,15 +788,10 @@ value : LMOE value RMOE {}
       */
         std::cout << "Parsed a dereference operation!" << std::endl; 
       }
-      |  /* NOTE: THE PARSING ERROR MAY HAVE SOMETHING TO DO WITH THIS.
-            - It may not though.
-      */
-      value LLARRY value RLARRY %prec POSTFIX {
+      | value LLARRY value RLARRY %prec POSTFIX {
         /* This is ASTWordDeref(valuelhs , valuerhs) */
         std::cout << "Parsed a word index operation!" << std::endl; 
       }
-      ;
-
         /* byte_name: value { value } */
         /* Technically, byte_name itself could be an lvalue
             -> this -may- end up helping resolve the grammar ambiguity I cannot
@@ -837,9 +810,7 @@ value : LMOE value RMOE {}
         */
 
         std::cout << "Parsed a string index operation!" << std::endl;
-         }
-        ;
-
+      }
       | value LMOE arg_list RMOE %prec POSTFIX{ 
         /* NOTE: this has to explicitly check and make sure
            that the first argument is an lvalue.
@@ -855,28 +826,24 @@ value : LMOE value RMOE {}
         */
         std::cout << "Parsed a fncall!" << std::endl;
       }
-
       | value INC %prec POSTFIX { 
           /* This is postinc/dec -> return ASTPost...
              inc_dec should return the token, so that this code can branch.
           */
           std::cout << "Parsed a postinc!" << std::endl;
       }
-
       | value DEC %prec POSTFIX { 
           /* This is postinc/dec -> return ASTPost...
              inc_dec should return the token, so that this code can branch.
           */
           std::cout << "Parsed a postdec!" << std::endl;
       }
-
       | INC value %prec UNARY {
 
           /* Same idea as above, but preincrement.
           */
           std::cout << "Parsed a preinc!" << std::endl;
       }
-
       | DEC value %prec UNARY {
 
           /* Same idea as above, but preincrement.
@@ -909,11 +876,9 @@ value : LMOE value RMOE {}
         std::cout << "Parsed a binop LSHIFT!" << std::endl;
 
       }
-
       | value RSHIFT value {
         /* This has to return ASTBinop */
         std::cout << "Parsed a binop RSHIFT!" << std::endl;
-
       }
       | value ASTR value {
         /* This has to return ASTBinop */

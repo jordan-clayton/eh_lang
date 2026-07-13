@@ -1,13 +1,15 @@
 BUILD=build
 SRC=src
+EXAMPLES=examples
 CFLAGS=-Wall -Wextra -pedantic
 # DEBUGGING
 CFLAGS+=-g
+CXXFLAGS+=-std=c++17
 
 BINDIR=usr/local/bin
 LIBDIR=usr/local/lib
 # llvm configuration flags.
-LLVM=`llvm-config --cxxflags --ldflags --system-libs --libs-all`
+LLVM := $(shell llvm-config --cxxflags --ldflags --system-libs --libs all)
 
 .PHONY: all
 all: ehlang stdlib
@@ -52,12 +54,21 @@ parser: $(SRC)/parser.cpp $(SRC)/lexer.cpp
 #       when the actual parser is up and running.
 .PHONY: ehlang
 ehlang: parser $(SRC)/main.cpp $(BUILD) # pp_parser.cpp pp_lexer.cpp
-	$(CXX) $(LLVM) $(LD_FLAGS) $(CFLAGS) -o $(BUILD)/$@ $(SRC)/*.cpp
+	$(CXX) $(SRC)/*.cpp $(LLVM) $(CFLAGS) $(CXXFLAGS) $(LD_FLAGS) -o $(BUILD)/$@  
 
 # The plan here is to compile the eh stdlib using the eh compiler
 # This may change, and may instead link with libc.
 stdlib: ehlang
 	echo "IMPLEMENT THE STDLIB"
+
+# EXAMPLES
+.PHONY: hello
+hello: ehlang
+	$(BUILD)/ehlang -o hello	$(EXAMPLES)/hello.eh
+
+.PHONY: 
+run_hello: hello 
+	./hello
 
 $(BUILD):
 	mkdir -pv $(BUILD)

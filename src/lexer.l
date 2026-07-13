@@ -42,6 +42,12 @@
   /*  parser.hpp contains all the tokens and type information;
       to my knowledge, it doesn't expose too much of the driver code,
       but it will expose yylval, etc to interface with the bison parser. */
+
+    /* OKAY so, this is a cheap and dinky hack;
+        The proper solution is to include %code requires{ast.hpp}
+        in parser.y.
+       */
+  #include "ast.hpp"
   #include "parser.hpp"
   #include "reserved_identifiers.hpp"
   #define IDENTIFIER_LIMIT 32
@@ -67,6 +73,8 @@
 
 %}
 
+%option noyywrap
+
   /* State defintions section: Anywhere before the rules section. 
      ** Define any custom character classes here to avoid re-typing out
      annoying regexpr over-and-over **
@@ -76,21 +84,23 @@ NONZERO_DIGIT [1-9]
 OCTAL_DIGIT [0-7]
 HEX_DIGIT [0-9a-fA-F]
 LETTER [a-zA-Z]
-PUNCT [!"\#$%&'()+,\-./:;<=>?@\[\\\]^_`{|}~]
+PUNCT [-!"\#$%&'()+,./:;<=>?@\[\\\]^_`{|}~]
  /*NOTE: printable-ascii is defined to lack the * character, specificially
    in the specification. 
    NOTE TWICE: byte-literals are going to have explicit regexes
    to accommodate historical/modern toggling.
+
+   NOTE TWICE: Flex has a set-difference operator.
    */
-PRINTABLE_ASCII [[:alnum::] {PUNCT}]
+PRINTABLE_ASCII ([[:alnum:]]|{PUNCT})
  /*Defined to be the union of LETTER and {., _}*/
-ALPHA_CHARACTER [\._{LETTER}]
+ALPHA_CHARACTER ([\._]|{LETTER})
 
 
 %%
   /* Rules Section: regexpr rules start at the first column of a new line*/
 
-"\\".* {
+"\\".*\n {
         /*Single line Comments are indicated by the '\' character.
           I'm not sure yet whether flex will freak out with 
           \n and other modern escaped characters--the might
@@ -118,7 +128,7 @@ ALPHA_CHARACTER [\._{LETTER}]
        be a violation of the specification.
   */
    char ch = yytext[1];
-   switch ch {
+   switch (ch) {
      case '\n':
      case '\t':
      /* TODO: other control characters -> also, lol, test that the control character gets escaped properly.*/
@@ -134,10 +144,10 @@ ALPHA_CHARACTER [\._{LETTER}]
    return CHARACTER;
 
 }
-\'*[^\']\' { /* This is an 'historical' escaped character pattern, eg *t */
+\'\*[^\']\' { /* This is an 'historical' escaped character pattern, eg *t */
     char ch = yytext[2];
     char modern = '\n';
-    switch ch {
+    switch (ch) {
       /*TODO: add the control characters and do the swap here.*/
       default:
         break;
@@ -160,7 +170,7 @@ ALPHA_CHARACTER [\._{LETTER}]
 "else"              {return ELSE;}
 "select"            {return SELECT;}
 "case"              {return CASE;}
-"::"                {yyval.token = RANGE_OP; return RANGE_OP;} 
+"::"                {yylval.token = RANGE_OP; return RANGE_OP;} 
 "enable"            {return ENABLE;}
 "disable"           {return DISABLE;}
 "twit"              {return TWIT;}
@@ -180,9 +190,9 @@ ALPHA_CHARACTER [\._{LETTER}]
 "=="                {yylval.token = EQ;return EQ;}
 "!="                {yylval.token = NEQ;return NEQ;}
 ">"                 {yylval.token = GT;return GT;}
-">="                {yylval.token = GEQ;return GEQ;}
+">="                {yylval.token = GTEQ;return GTEQ;}
 "<"                 {yylval.token = LT;return LT;}
-"<="                {yylval.token = LEQ;return LEQ;}
+"<="                {yylval.token = LTEQ;return LTEQ;}
 "+"                 {yylval.token = PLUS;return PLUS;}
 "-"                 {yylval.token = MINUS;return MINUS;}
 "/"                 {yylval.token = DIV;return DIV;}
@@ -218,7 +228,7 @@ ALPHA_CHARACTER [\._{LETTER}]
                 TODO: update this comment once escape characters are handled.
                 */
 
-                std::string str_const_heap = new std::string(yytext);
+                std::string *str_const_heap = new std::string(yytext, yyleng);
                 *str_const_heap = replace_escape_chars(yytext);
                 
                 /* NOTE: this is planned to be changed over to move semantics */
@@ -227,7 +237,7 @@ ALPHA_CHARACTER [\._{LETTER}]
 
 }
  
-{ALPHA_CHARACTER}[{ALPHA_CHARACTER}{DIGIT}]* {
+{ALPHA_CHARACTER}({ALPHA_CHARACTER}|{DIGIT})*  {
   /* Identifiers are case-insensitive are restricted to 32 characters in 
      length. 
 
@@ -266,10 +276,10 @@ ALPHA_CHARACTER [\._{LETTER}]
    if (arg_test != identifier && narg_test != identifier) {
      std::transform(identifier.begin(), identifier.end(), identifier.begin(), [](unsigned char c) {
        return std::tolower(c);
-     })
+     });
    }
     
-   std::string idt_heap = new std::string(identifier);
+   std::string *idt_heap = new std::string(identifier);
  
    /* Move the string struct to the heap before returning. 
       TODO: swap to unique_ptr and move semantics (bison).
@@ -279,8 +289,9 @@ ALPHA_CHARACTER [\._{LETTER}]
 
 }
 
-0{OCTAL_DIGIT}+ {
-  /* 0-prefix octal literals.  Octal literals must have -at least- one digit.
+0{OCTAL_DIGIT}* {
+  /* 0-prefix octal literals.  Octal literals must have -at least- one digit,
+     (that digit being 0).
      NOTE: stoull will throw an exception on an invalid parse.
   */
 
@@ -309,8 +320,9 @@ ${HEX_DIGIT}+ {
   return NUMBER;
 }
           
-[[ :space: ]] { /* Eat whitespace */ }
-.       {std::cerr << "Unknown token!" << std::endl; yyterminate()}
+[[:space:]] { /* Eat whitespace */ }
+
+.       {std::cerr << "Unknown token!" << " " << yytext << std::endl; yyterminate();}
 
 %%
 
@@ -321,32 +333,36 @@ std::string replace_escape_chars(const std::string& in_str){
      If it can be used at all, it should. Otherwise, do a manual swap in place.
      Only parallelize a "search" for escape chars, and not the character replacement.
    */
+  
+  if (in_str.empty()) return in_str;
 
   std::string replaced = "";
   replaced.reserve(in_str.size());
 
-  for(int i = 0; i < in_str.size() - 1; ++i) {
-      auto ch = in_str[i];
+  for(size_t i = 0; i < in_str.size() - 1; ++i) {
+      char ch = in_str[i];
 
       if (ch == '*') {
         // Check the next character to see if we've got an escape character.
-        auto ch2 = in_str[i + 1];
+        char ch2 = in_str[i + 1];
         switch (ch2) {
           case 'n':
           case 't':
-          /* TODO: fill in the rest of the escape char cases.*/
-          {
-            replaced.push_back('\');
-            replaced.push_back(ch2);
-            break;
-          }
+            /* TODO: fill in the rest of the escape char cases.*/
+            {
+              replaced.push_back('\\');
+              replaced.push_back(ch2);
+              i++;
+              break;
+            }
           default:
             {replaced.push_back(ch);
              replaced.push_back(ch2);
+             i++;
              break;
             }
-          i++'
         }
+
         /* TODO: regular \escape_char replacement. */
       } else {
         replaced.push_back(ch);

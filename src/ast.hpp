@@ -9,7 +9,10 @@ using LLVMValue = llvm::Value;
 
 static constexpr auto FFI_PREFIX = "c_";
 static constexpr auto FFI_PREFIX_LEN =
-    std::char_traits<char>::length(FFI_PREFIX);
+    std::char_traits<const char>::length(FFI_PREFIX);
+
+// TODO: move the comment yapping to ast.cpp so that the header is easier to
+// read;
 
 // TODO: until the implementation is known to be correct and can compile
 // a correctly written eh_program, the codegen should
@@ -158,7 +161,7 @@ class ASTFnDefn : public ASTStatement {
 public:
   ASTFnDefn(const std::string &name, std::vector<std::unique_ptr<ASTExpr>> args,
             std::unique_ptr<ASTStatement> block)
-      : ASTStatement{ASTType::ASTFnDefn}, m_name{name}, m_args{args},
+      : ASTStatement{ASTType::ASTFnDefn}, m_name{name}, m_args{std::move(args)},
         m_block{std::move(block)} {
 
     if (m_name.size() < FFI_PREFIX_LEN) {
@@ -172,6 +175,8 @@ public:
   }
 
   LLVMValue *codegen() override;
+  auto name() const & -> const std::string & { return m_name; }
+  auto is_ffi() const & -> const bool & { return m_ffi; }
 };
 
 // VARIABLES:
@@ -189,6 +194,9 @@ public:
   ASTGlobalNumber(const std::string &name, std::unique_ptr<ASTExpr> init)
       : ASTStatement{ASTType::ASTGlobalNumber}, m_name{name},
         m_initial_value{std::move(init)} {}
+
+  auto name() const & -> const std::string & { return m_name; }
+
   LLVMValue *codegen() override;
 };
 
@@ -207,6 +215,11 @@ public:
       : ASTStatement{ASTType::ASTGlobalArray}, m_name{name}, m_size{size},
         m_initial_values{std::move(initial_values)} {}
   LLVMValue *codegen() override;
+  auto name() const & -> const std::string & { return m_name; }
+  auto size() const & -> const size_t & { return m_size; }
+  void add_value(std::unique_ptr<ASTExpr> value) {
+    m_initial_values.push_back(std::move(value));
+  }
 };
 
 class ASTGlobalString : public ASTStatement {
@@ -222,6 +235,8 @@ public:
       : ASTStatement{ASTType::ASTGlobalString}, m_name{name}, m_size{size},
         m_initial_string{std::move(initial_string)} {}
   LLVMValue *codegen() override;
+  auto name() const & -> const std::string & { return m_name; }
+  auto size() const & -> const size_t & { return m_size; }
 };
 
 // This is a load for an auto/extern variable
@@ -237,6 +252,7 @@ public:
   ASTVariableExpr(const std::string &name)
       : ASTExpr{ASTType::ASTVariableExpr}, m_name{name} {}
   LLVMValue *codegen() override;
+  auto name() const & -> const std::string & { return m_name; }
 };
 
 // I think it's probably fine to just switch internally on the operation.
@@ -276,6 +292,7 @@ public:
       : ASTExpr{ASTType::ASTBinop}, m_op{op}, m_lhs{std::move(lhs)},
         m_rhs{std::move(rhs)} {}
   LLVMValue *codegen() override;
+  auto op() const & -> const int & { return m_op; }
 };
 
 // Pre/postinc -> perhaps these may be best handled as separate AST nodes...
@@ -286,6 +303,7 @@ class ASTUnaryop : public ASTExpr {
   ASTUnaryop(int op, std::unique_ptr<ASTExpr> expr)
       : ASTExpr{ASTType::ASTUnaryop}, m_op{op}, m_expr{std::move(expr)} {}
   LLVMValue *codegen() override;
+  auto op() const & -> const int & { return m_op; }
 };
 
 // NOTE: This may be condensed into a single ASTDeref, depending on how easy it
@@ -389,12 +407,12 @@ class ASTUnaryop : public ASTExpr {
 //    --LLVM might detect that and prune it from the optimization pass.
 //
 class ASTWordDeref : public ASTExpr {
-  std::unique_ptr<ASTExpr> m_rhs, m_lhs;
+  std::unique_ptr<ASTExpr> m_lhs, m_rhs;
 
 public:
   ASTWordDeref(std::unique_ptr<ASTExpr> lhs, std::unique_ptr<ASTExpr> rhs)
-      : ASTExpr{ASTType::ASTWordDeref}, m_lhs{std::move(lhs)},
-        m_rhs{std::move(rhs)} {}
+      : ASTExpr{ASTType::ASTWordDeref}, m_lhs{std::move(lhs)}, m_rhs{std::move(
+                                                                   rhs)} {}
   LLVMValue *codegen() override;
 };
 
@@ -414,7 +432,7 @@ public:
 //    assumptions and let it be a thing that programmers can abuse for
 //    byte-access.
 class ASTStringDeref : public ASTExpr {
-  std::unique_ptr<ASTExpr> m_rhs, m_lhs;
+  std::unique_ptr<ASTExpr> m_lhs, m_rhs;
 
 public:
   ASTStringDeref(std::unique_ptr<ASTExpr> lhs, std::unique_ptr<ASTExpr> rhs)
@@ -444,6 +462,7 @@ public:
       : ASTExpr{ASTType::ASTPreIncDec}, m_inc_type{inc_type},
         m_variable{std::move(var)} {}
   LLVMValue *codegen() override;
+  auto inc_type() const & -> const IncrementType & { return m_inc_type; }
 };
 
 class ASTPostIncDec : public ASTExpr {
@@ -455,6 +474,7 @@ public:
       : ASTExpr{ASTType::ASTPostIncDec}, m_inc_type{inc_type},
         m_variable{std::move(var)} {}
   LLVMValue *codegen() override;
+  auto inc_type() const & -> const IncrementType & { return m_inc_type; }
 };
 
 // This is going to need some care, see implementation_notes.txt
@@ -500,6 +520,11 @@ public:
     m_ffi = m_name.rfind(FFI_PREFIX, 0) == 0;
   }
   LLVMValue *codegen() override;
+  auto name() const & -> const std::string & { return m_name; }
+  auto is_ffi() const & -> const bool & { return m_ffi; }
+  void add_arg(std::unique_ptr<ASTExpr> arg) {
+    m_args.push_back(std::move(arg));
+  }
 };
 
 // NOTE: all arithmetic is signed, but like in B, numbers are just words.
@@ -509,6 +534,7 @@ class ASTNumber : public ASTExpr {
 public:
   ASTNumber(size_t val) : ASTExpr{ASTType::ASTNumber}, m_val{val} {}
   LLVMValue *codegen() override;
+  auto value() const & -> const size_t & { return m_val; }
 };
 
 class ASTByte : public ASTExpr {
@@ -517,6 +543,7 @@ class ASTByte : public ASTExpr {
 public:
   ASTByte(int8_t byte) : ASTExpr{ASTType::ASTByte}, m_byte{byte} {}
   LLVMValue *codegen() override;
+  auto value() const & -> const int8_t & { return m_byte; }
 };
 
 // TODO: look into how to use llvm's builder api to implement a data section
@@ -534,6 +561,7 @@ public:
   ASTStringConst(const std::string &val)
       : ASTExpr{ASTType::ASTStringConst}, m_value{val} {}
   LLVMValue *codegen() override;
+  auto value() const & -> const std::string & { return m_value; }
 };
 // This is for holding input/output operands.
 class ASTTwitOp : public ASTExpr {
@@ -575,6 +603,10 @@ public:
   ASTAuto(std::vector<std::unique_ptr<ASTStatement>> names)
       : ASTStatement{ASTType::ASTAuto}, m_names{std::move(names)} {}
   LLVMValue *codegen() override;
+
+  void add_autovar(std::unique_ptr<ASTStatement> var) {
+    m_names.push_back(std::move(var));
+  }
 };
 
 class ASTExtern : public ASTStatement {
@@ -620,6 +652,9 @@ public:
   ASTExtern(std::vector<std::unique_ptr<ASTStatement>> names)
       : ASTStatement{ASTType::ASTExtern}, m_names{std::move(names)} {}
   LLVMValue *codegen() override;
+  void add_externvar(std::unique_ptr<ASTStatement> var) {
+    m_names.push_back(std::move(var));
+  }
 };
 
 // This is for variable initialization -> i.e. alloca
@@ -631,6 +666,8 @@ public:
   ASTScalarVariable(const std::string &name)
       : ASTStatement{ASTType::ASTScalarVariable}, m_name{name} {}
   LLVMValue *codegen() override;
+
+  auto name() const & -> const std::string & { return m_name; }
 };
 
 // These are for AutoVars only
@@ -646,6 +683,8 @@ public:
   ASTArrayVariable(const std::string &name, size_t size)
       : ASTStatement{ASTType::ASTArrayVariable}, m_name{name}, m_size{size} {}
   LLVMValue *codegen() override;
+  auto name() const & -> const std::string & { return m_name; }
+  auto size() const & -> const size_t & { return m_size; }
 };
 
 class ASTStringVariable : public ASTStatement {
@@ -656,6 +695,8 @@ public:
   ASTStringVariable(const std::string &name, size_t size)
       : ASTStatement{ASTType::ASTStringVariable}, m_name{name}, m_size{size} {}
   LLVMValue *codegen() override;
+  auto name() const & -> const std::string & { return m_name; }
+  auto size() const & -> const size_t & { return m_size; }
 };
 
 class ASTGoto : public ASTStatement {
@@ -666,6 +707,7 @@ public:
   ASTGoto(const std::string &label)
       : ASTStatement{ASTType::ASTGoto}, m_label{label} {}
   LLVMValue *codegen() override;
+  auto label() const & -> const std::string & { return m_label; }
 };
 class ASTLabel : public ASTStatement {
   std::string m_name;
@@ -674,6 +716,7 @@ public:
   ASTLabel(const std::string &name)
       : ASTStatement{ASTType::ASTLabel}, m_name{name} {}
   LLVMValue *codegen() override;
+  auto name() const & -> const std::string & { return m_name; }
 };
 
 // NOTE: retval should probably return nullptr (0) if it's a void function.
@@ -746,6 +789,22 @@ public:
   ASTLoopControl(LoopControl control)
       : ASTStatement{ASTType::ASTLoopControl}, m_control{control} {}
   LLVMValue *codegen() override;
+  auto control_type() const & -> const LoopControl & { return m_control; }
+};
+
+class ASTDefaultCase : public ASTStatement {
+  std::unique_ptr<ASTStatement> m_block;
+
+public:
+  ASTDefaultCase(std::unique_ptr<ASTStatement> block)
+      : ASTStatement{ASTType::ASTDefaultCase}, m_block{std::move(block)} {}
+  LLVMValue *codegen() override;
+
+  auto consume_block() -> std::unique_ptr<ASTStatement> {
+    auto block = std::move(m_block);
+    m_block = nullptr;
+    return block;
+  }
 };
 
 // TODO: think about how this should actually be implemented
@@ -796,24 +855,45 @@ public:
 // don't really jive with a jump table.
 class ASTWordCase : public ASTStatement {
 
-  std::vector<std::unique_ptr<std::pair<ASTExpr, ASTExpr>>> m_cmps;
+  std::vector<std::pair<std::unique_ptr<ASTExpr>, std::unique_ptr<ASTExpr>>>
+      m_cmps;
   std::unique_ptr<ASTStatement> m_block;
+  bool m_holds_default = false;
 
 public:
-  ASTWordCase(std::unique_ptr<std::pair<ASTExpr, ASTExpr>> min_max)
-      : ASTStatement{ASTType::ASTWordCase}, m_cmps{std::move(min_max)} {}
+  ASTWordCase(std::unique_ptr<ASTExpr> min, std::unique_ptr<ASTExpr> max)
+      : ASTStatement{ASTType::ASTWordCase}, m_cmps{1}, m_holds_default{false} {
+    m_cmps.emplace_back(std::move(min), std::move(max));
+  }
   LLVMValue *codegen() override;
+
+  // This consumes an ASTDefault and takes its statement block
+  explicit ASTWordCase(ASTDefaultCase d_case)
+      : ASTStatement{ASTType::ASTStringCase}, m_cmps{},
+        m_block{std::move(d_case.consume_block())}, m_holds_default{true} {}
 
   // Like with String cases, this constructor is probably only
   // useful for creating test-cases. Per the parsing algorithm as written thus
   // far this really doesn't make a lot of sense.
   explicit ASTWordCase(
-      std::vector<std::unique_ptr<std::pair<ASTExpr, ASTExpr>>> cmps)
-      : ASTStatement{ASTType::ASTWordCase}, m_cmps{std::move(cmps)} {}
+      std::vector<std::pair<std::unique_ptr<ASTExpr>, std::unique_ptr<ASTExpr>>>
+          cmps,
+      std::unique_ptr<ASTStatement> statement)
+      : ASTStatement{ASTType::ASTWordCase}, m_cmps{std::move(cmps)},
+        m_block{std::move(statement)}, m_holds_default{false} {}
 
-  void add_case(std::unique_ptr<std::pair<ASTExpr, ASTExpr>> cmp) {
+  void
+  add_case(std::pair<std::unique_ptr<ASTExpr>, std::unique_ptr<ASTExpr>> cmp) {
     m_cmps.push_back(std::move(cmp));
   }
+
+  void add_case(std::unique_ptr<ASTExpr> min, std::unique_ptr<ASTExpr> max) {
+    m_cmps.push_back(
+        std::pair<std::unique_ptr<ASTExpr>, std::unique_ptr<ASTExpr>>{
+            std::move(min), std::move(max)});
+  }
+
+  auto holds_default() const & -> const bool & { return m_holds_default; }
 };
 
 // Since the cases here -have- to be constant strings,
@@ -848,6 +928,7 @@ public:
 class ASTStringCase : public ASTStatement {
   std::vector<std::unique_ptr<ASTExpr>> m_cmps;
   std::unique_ptr<ASTStatement> m_block;
+  bool m_holds_default = false;
 
 public:
   // This constructor takes in a -single- case-statement pair and creates a
@@ -855,8 +936,15 @@ public:
   // Further cases can be added for fallthrough cases.
   ASTStringCase(std::unique_ptr<ASTExpr> cmp,
                 std::unique_ptr<ASTStatement> block)
-      : ASTStatement{ASTType::ASTStringCase}, m_cmps{std::move(cmp)},
-        m_block{std::move(block)} {}
+      : ASTStatement{ASTType::ASTStringCase}, m_cmps{1}, m_block{
+                                                             std::move(block)} {
+    m_cmps.push_back(std::move(cmp));
+  }
+
+  // This consumes an ASTDefault and takes its statement block
+  explicit ASTStringCase(ASTDefaultCase d_case)
+      : ASTStatement{ASTType::ASTStringCase}, m_cmps{},
+        m_block{std::move(d_case.consume_block())}, m_holds_default{true} {}
 
   // This constructor takes in a vector of case-statement comparisons as well as
   // their shared block. I think, based on how the parsing algorithm goes, that
@@ -873,15 +961,8 @@ public:
     m_cmps.push_back(std::move(cmp));
   }
 
-  LLVMValue *codegen() override;
-};
+  auto holds_default() const & -> const bool & { return m_holds_default; }
 
-class ASTDefaultCase : public ASTStatement {
-  std::unique_ptr<ASTStatement> m_block;
-
-public:
-  ASTDefaultCase(std::unique_ptr<ASTStatement> block)
-      : ASTStatement{ASTType::ASTDefaultCase}, m_block{std::move(block)} {}
   LLVMValue *codegen() override;
 };
 
@@ -899,8 +980,9 @@ public:
           std::vector<std::unique_ptr<ASTExpr>> out_ops,
           std::vector<std::unique_ptr<ASTExpr>> in_ops,
           std::vector<std::unique_ptr<ASTExpr>> clob_regs)
-      : ASTStatement{ASTType::ASTTwit}, m_out_ops{std::move(out_ops)},
-        m_in_ops{std::move(in_ops)}, m_clob_regs{std::move(clob_regs)} {}
+      : ASTStatement{ASTType::ASTTwit}, m_asm_template{std::move(asm_template)},
+        m_out_ops{std::move(out_ops)}, m_in_ops{std::move(in_ops)},
+        m_clob_regs{std::move(clob_regs)} {}
   LLVMValue *codegen() override;
 };
 
@@ -913,6 +995,7 @@ public:
   ASTInterruptControl(InterruptDelta delta)
       : ASTStatement{ASTType::ASTInterruptControl}, m_delta{delta} {}
   LLVMValue *codegen() override;
+  auto control_type() const & -> const InterruptDelta & { return m_delta; }
 };
 
 // NOTE: An ASTProgram is effectively a giant block of statements.
@@ -923,7 +1006,10 @@ class ASTStatementList : public ASTStatement {
 
 public:
   ASTStatementList(std::vector<std::unique_ptr<ASTStatement>> statements)
-      : ASTStatement{ASTType::ASTStatementList},
-        m_statements{std::move(statements)} {}
+      : ASTStatement{ASTType::ASTStatementList}, m_statements{
+                                                     std::move(statements)} {}
   LLVMValue *codegen() override;
+  void add_statement(std::unique_ptr<ASTStatement> statement) {
+    m_statements.push_back(std::move(statement));
+  }
 };

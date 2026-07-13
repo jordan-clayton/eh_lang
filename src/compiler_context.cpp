@@ -39,7 +39,7 @@ CompilerContext::CompilerContext(int argc, char **argv) {
   // argv.
   m_input_files.reserve(argc);
 
-  for (size_t i = 1; i < argc; ++i) {
+  for (size_t i = 1; i < (size_t)abs(argc); ++i) {
     std::string arg = std::string{argv[i]};
 
     if (arg == "-O0") {
@@ -67,7 +67,7 @@ CompilerContext::CompilerContext(int argc, char **argv) {
     // The next argument -has- to be the output filename.
     // If there are no more args, break the loop and deal with the rest of init.
     else if (arg == "-o") {
-      if (i + 1 >= argc)
+      if (i + 1 >= (size_t)abs(argc))
         break;
 
       m_output_file_name = std::string(argv[i + 1]);

@@ -22,7 +22,7 @@ void print_help();
 void cleanup();
 // TODO: consider just handling this using fs path methods.
 bool ends_with(std::string_view target, std::string_view suffix);
-void process_file(const CompilerContext &ctx, std::string_view file);
+void process_file(const CompilerContext &ctx, const fs::path &file);
 void collect_translation_units(const std::vector<fs::path> &o_files);
 
 extern int yyparse(void);
@@ -30,6 +30,8 @@ extern int yyparse(void);
 // This will get fixed later, but yydebug needs to be set for runtime parse
 // debugging
 extern int yydebug;
+// TODO: remove this after swapping to C++ api.
+extern void yyrestart(FILE *);
 
 // ASTProgram is functionally identical to ASTStatementList
 extern ASTStatementList *program;
@@ -63,7 +65,7 @@ int main(int argc, char **argv) {
   temp_directory = fs::temp_directory_path();
 
   // Debug mode during parsing
-  yydebug = 1;
+  // yydebug = 1;
 
   // TODO: initialize llvm.
   // TODO: this predicates on the llvm stuff to be implemented, first, lol.
@@ -86,20 +88,20 @@ int main(int argc, char **argv) {
   // In the future, this should be run in parallel, but for now it's fine.
   // (and flex/bison need to be dealt with to handle rentrant/threading)
   for (auto file : c_ctx.input_files()) {
-    // NOTE: if file gets changed from a string to a path,
-    // there's a class method that will return the file extension.
-    if (ends_with(file, ".eh")) {
+    auto path = fs::path(file);
+    std::cout << path.extension() << std::endl;
+    if (path.extension() == ".eh") {
       // Compile the file under the assumption we're emitting
       // relocatable object code -> the compiler will be compiling everything it
       // needs to, to "TMP_FOLDER/src_file_name.o"
 
       // The division operator is overloaded to "join paths"
-      auto o_file = temp_directory / file;
+      auto o_file = temp_directory / path;
       // Replace the file extension to ".o"
       o_file.replace_extension(ext);
 
       // Process the file
-      process_file(c_ctx, file);
+      process_file(c_ctx, path);
 
       // Push the path of the temporary file so it can be retrieved for linking.
       o_files.push_back(o_file);
@@ -130,7 +132,8 @@ void print_help() {
 }
 
 // TODO: this should probably return an error code/result.
-void process_file(CompilerContext const &ctx, std::string_view file) {
+// TODO TWICE: this could and probalby should take fs::path*
+void process_file(CompilerContext const &ctx, const fs::path &file) {
   // Create the temporary file stub (it still has .eh)
   // This will get replaced depending on what exactly we're doing with it.
   //
@@ -138,12 +141,24 @@ void process_file(CompilerContext const &ctx, std::string_view file) {
   auto o_file = temp_directory / file;
 
   // Open the eh file
-  assert(false && "TODO: open eh file pointer");
+  // TODO: swap bison/flex to C++ and use the member class to take the ifstream.
+  // For now and for testing the parser, just use std::fopen
+  // auto in_file = std::ifstream(file, std::ios::in);
+  // if (!in_file.is_open()) {
+  //   // .. error code to here pls.
+  //   std::cerr << "Could not open file: " << file << std::endl;
+  //   return;
+  // }
 
-  // Set yyin
-  // TODO: implement preprocessor
+  auto fp = std::fopen(file.c_str(), "r");
+  if (!fp) {
+    std::cerr << "Could not open file: " << file << std::endl;
+    return;
+  }
+
+  yyrestart(fp);
   yyparse();
-
+  std::fclose(fp);
   // TODO: read up on how to check for errors from the parser.
   // (or if it just crashes, lol)
   // Avoid the crashes where possible -> and try to recover.
@@ -197,7 +212,7 @@ void cleanup() {
 // Utility fn for "ends_with" in case of no c++ 20.
 bool ends_with(std::string_view target, std::string_view suffix) {
   auto len = suffix.length();
-  auto cmp_start = target.length() - len;
+  int cmp_start = target.length() - len;
   if (cmp_start < 0)
     return false;
 
