@@ -1,0 +1,111 @@
+#include "ast.hpp"
+#include "compiler_context.hpp"
+#include "parser.hpp"
+#include <cassert>
+#include <filesystem>
+#include <memory>
+#include <optional>
+#pragma once
+
+namespace fs = std::filesystem;
+// Reference:
+// https://www.gnu.org/software/bison/manual/bison.html#A-Complete-C_002b_002b-Example
+
+// This is a driver helper class to encapsulate the parsing
+// and get global pointers out of the program.
+// At the moment, this class definition is an expression of
+//  - what - the architecture and implementation should look like
+//    once it has been properly implemented.
+//
+// Since I don't know C++ very well, this should probably be expected to
+// break. I'm aware of the existence of smart pointers/abstractions,
+// but I don't know the quirks I have to work around to get what I want.
+// (I miss Rust).
+class ParserDriver {
+  // The plan here is to expose a tack-arg to trace the parsing.
+  // It is undecided whether to restructure the CC such that
+  // a ParserDriver instance maps uniquely to an index member of the input
+  // files-->
+  //    -CompilerContext may instead perform its own filtering over
+  //    the input list and instead only expose compilation units to
+  //    ParserDrivers.
+  //    -Or, only the data that ParserDriver requires will be
+  //     exposed--this is undecided.
+  //    -(There are plans to make this compiler multithreaded,
+  //      which complicates a tracing).
+  bool m_trace_parsing = false;
+  bool m_trace_scanning = false;
+  fs::path m_file_path;
+  std::unique_ptr<ASTStatement> m_ast = nullptr;
+  std::optional<int> m_scanner_res = std::nullopt;
+  std::optional<int> m_parse_res = std::nullopt;
+  // TODO: once fully swapped over to the C++ api, uncomment this line
+  // and write a getter.
+  yy::location m_location;
+  // It's easier to just use the c flex api with a C++ bison parser
+  // apparently.
+  void *m_lexer;
+
+  // I'm not sure whether these functions need to be public yet
+  void scan_begin();
+  void scan_end();
+
+public:
+  ParserDriver() = delete;
+  ParserDriver(const fs::path file_path, const bool &trace_scanning,
+               const bool &trace_parsing)
+      : m_file_path{file_path}, m_trace_scanning{trace_scanning},
+        m_trace_parsing{trace_parsing} {}
+
+  // This constructor may not survive.
+  // The CompilerContext is a useful abstraction,
+  // but until the input_files are properly filtered into
+  // translation and execution units, this function will not behave as
+  // expected.
+  explicit ParserDriver(CompilerContext const &ctx, size_t idx) {
+    auto infiles = ctx.input_files();
+    assert(infiles.size() > idx && "Bad file index passed into parser.");
+  }
+
+  void accept_ast_root(std::unique_ptr<ASTStatement> root) {
+    m_ast = std::move(root);
+  }
+
+  // This function is to kickstart the parsing process
+  // After parsing, should parsing go correctly,
+  // the ParserDriver will have an AST and this returns true.
+  //
+  // Should the compilation fail, this returns false,
+  // and the error code + location data will be stored in the parser.
+  //
+  // -- I believe the lexer can be cleaned up with:
+  //    yy_delete_buffer(...)
+  //    yylex_destroy(lexer/scanner/whatever I call the yy::lexer)
+  //    or similar.
+  bool parse();
+
+  // I -think- this is how you express consume semantics
+  // a la a rust (self) -> other function.
+  // If not--this will need to be managed carefully.
+  std::unique_ptr<ASTStatement> consume_ast() && { return std::move(m_ast); }
+  std::unique_ptr<ASTStatement> consume_ast() & = delete;
+};
+
+// TODO: look at factoring the remaining driver code into driver objects
+// to hide the cruft. Something like a
+// CodegenDriver interface and an LLVM implementation that
+// takes the AST + the compiler-context to continue the compilation
+// pipeline (and optimization).
+//
+// Similarly, think about classes for:
+// Tree dumping, ASM/LLVM/Object Code emission
+// -TreeDumper : base_class -> dump_tree()
+// -Emitter : base_class -> emit()
+// --- The don't necessarily need to be classes,
+//     but it'll make future implementations easier.
+// Linking can just remain a single function.
+//
+// Most of the driver code in main.cpp (which has yet to actually be
+// implemented) can just be implemented in these classes, so that main can just
+// be a series of object constructions and method calls
+// that describe the pipeline.

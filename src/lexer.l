@@ -26,31 +26,62 @@
 */
 %{
 
-  /* This is a code block; it gets copied verbatim.*/
-
-  /* Since C is forward-declared, these headers have to be in a
-     code-block at the top level.
-     The user code section gets emitted verbatim (afaik) after the
-     generated lexer code, which would make it such that
-     lexer.hpp/cpp won't compile.
-   */
   #include<cassert>
   #include<string>
   #include<iostream>
   #include<algorithm>
   #include<cctype>
-  /*  parser.hpp contains all the tokens and type information;
-      to my knowledge, it doesn't expose too much of the driver code,
-      but it will expose yylval, etc to interface with the bison parser. */
 
     /* OKAY so, this is a cheap and dinky hack;
         The proper solution is to include %code requires{ast.hpp}
         in parser.y.
+        TODO: remove this once parser.y is rewritten with the
+        C++isms.
        */
   #include "ast.hpp"
   #include "parser.hpp"
+   /* TODO: create a namespace for reserved_identifiers.
+      to make it easier to remember why the heck this is here.
+      The reserved_identifiers namespace can also include
+      known libc/eh stdlib names  st. a proper mangling solution
+      can be designed.
+    */
   #include "reserved_identifiers.hpp"
+  /* This has to match the signature defined in parser.y 
+     From what I can find, generating the bridge can be a little unwieldy, 
+     and this will make it such that it's easier to
+     control the AST generation in parser.y
+  */
+  #define YY_DECL yy::Parser::symbol_type yylex(void* scanner, yy::location& loc, class ParserDriver& driver)
+  
+    /* Per this lovely example: 
+     https://github.com/sunxfancy/flex-bison-examples/blob/master/elite2/lexer.l
+     I am assuming it's because of the c-flex and cpp bison that these have to be done
+     to avoid getting gnarly c/c++ weirdness.
+     (Plus, less refactoring (yay).
+    */
+  #define YY_USER_ACTION loc.columns(yyleng)
+  #define yyterminate() return Parser::make_END(loc)
   #define IDENTIFIER_LIMIT 32
+
+  using namespace yy;
+   /* TODO: try and figure out a clever way to re-expose these to AST.hpp 
+      the circular dependency might be unavoidable without extern though.
+   */
+  typedef yy::Parser::token token;
+   /* I believe these are for string-literal tokens?
+      I might just remove.
+
+      symbol_type (token, loc) is a valid constructor and can be used
+      for token literals.
+
+      but use Parser::make_T(yytext, loc)
+          or make_T(data, loc) for non-string types
+   */
+  typedef yy::Parser::token_type token_type;
+
+  #define TOKEN(T) Parser::symbol_type(T, loc)
+  #define DATA_TOKEN(T, D) Parser::make_T(D, loc)
   /* Any further forward decls should go in this block here.*/
   std::string replace_escape_chars(const std::string& in_str);
   
@@ -73,7 +104,12 @@
 
 %}
 
-%option noyywrap
+ /* These generate the init/destroy functions for instanced 
+    scanning. */
+%option reentrant
+ /* NOTE: this will need to be removed once to implement manifests */
+%option noyywrap nounput
+%option batch debug
 
   /* State defintions section: Anywhere before the rules section. 
      ** Define any custom character classes here to avoid re-typing out
@@ -98,6 +134,11 @@ ALPHA_CHARACTER ([\._]|{LETTER})
 
 
 %%
+
+%{
+  loc.step();
+%}
+
   /* Rules Section: regexpr rules start at the first column of a new line*/
 
 "\\".*\n {
@@ -133,15 +174,14 @@ ALPHA_CHARACTER ([\._]|{LETTER})
      case '\t':
      /* TODO: other control characters -> also, lol, test that the control character gets escaped properly.*/
       {
-        std::cerr << "INVALID MODERN CONTROL CHARACTER " << "\\"<< ch <<" "<< std::endl;
+        std::cerr << loc << ": " << "INVALID MODERN CONTROL CHARACTER " << "\\"<< ch <<" "<< std::endl;
         yyterminate();
       }
       default: break;
    }
 
-   yylval.character = ch;
 
-   return CHARACTER;
+   return DATA_TOKEN(CHARACTER, ch);
 
 }
 \'\*[^\']\' { /* This is an 'historical' escaped character pattern, eg *t */
@@ -153,72 +193,73 @@ ALPHA_CHARACTER ([\._]|{LETTER})
         break;
     }
 
-    yylval.character = modern;
-    return CHARACTER;
+    return DATA_TOKEN(CHARACTER, modern);
 }
 
-"auto"              {return AUTO;}
-"extrn"             {return EXTRN;}
-"repeat"            {return REPEAT;}
-"for"               {return FOR;}
-"while"             {return WHILE;}
-"break"             {return BREAK;}
-"next"              {return NEXT;}
-"goto"              {return GOTO;}
-"return"            {return RETURN;}
-"if"                {return IF;}
-"else"              {return ELSE;}
-"select"            {return SELECT;}
-"case"              {return CASE;}
-"::"                {yylval.token = RANGE_OP; return RANGE_OP;} 
-"enable"            {return ENABLE;}
-"disable"           {return DISABLE;}
-"twit"              {return TWIT;}
-"="                 {yylval.token = ASSIGN;return ASSIGN;}
-"+="                {yylval.token = PLUSEQ;return PLUSEQ;}
-"-="                {yylval.token = MINUSEQ;return MINUSEQ;}
-"*="                {yylval.token = TIMESEQ;return TIMESEQ;}
-"/="                {yylval.token = DIVEQ;return DIVEQ;}
-"%="                {yylval.token = MODEQ;return MODEQ;}
-">>="               {yylval.token = RSHIFTEQ;return RSHIFTEQ;}
-"<<="               {yylval.token = LSHIFTEQ;return LSHIFTEQ;}
-"&="                {yylval.token = ANDEQ;return ANDEQ;}
-"^="                {yylval.token = XOREQ;return XOREQ;}
-"|="                {yylval.token = OREQ;return OREQ;}
-"&"                 {yylval.token = AMP;return AMP;}
-"*"                 {yylval.token = ASTR;return ASTR;}
-"=="                {yylval.token = EQ;return EQ;}
-"!="                {yylval.token = NEQ;return NEQ;}
-">"                 {yylval.token = GT;return GT;}
-">="                {yylval.token = GTEQ;return GTEQ;}
-"<"                 {yylval.token = LT;return LT;}
-"<="                {yylval.token = LTEQ;return LTEQ;}
-"+"                 {yylval.token = PLUS;return PLUS;}
-"-"                 {yylval.token = MINUS;return MINUS;}
-"/"                 {yylval.token = DIV;return DIV;}
-"%"                 {yylval.token = MOD;return MOD;}
-"|"                 {yylval.token = BITOR;return BITOR;}
-"^"                 {yylval.token = XOR;return XOR;}
-"&&"                {yylval.token = LAND;return LAND;}
-"||"                {yylval.token = LOR;return LOR;}
+"auto"              {return TOKEN(AUTO);}
+"extrn"             {return TOKEN(EXTRN);}
+"repeat"            {return TOKEN(REPEAT);}
+"for"               {return TOKEN(FOR);}
+"while"             {return TOKEN(WHILE);}
+"break"             {return TOKEN(BREAK);}
+"next"              {return TOKEN(NEXT);}
+"goto"              {return TOKEN(GOTO);}
+"return"            {return TOKEN(RETURN);}
+"if"                {return TOKEN(IF);}
+"else"              {return TOKEN(ELSE);}
+"select"            {return TOKEN(SELECT);}
+"case"              {return TOKEN(CASE);}
+"::"                {return TOKEN(RANGE_OP);} 
+"enable"            {return TOKEN(ENABLE);}
+"disable"           {return TOKEN(DISABLE);}
+"twit"              {return TOKEN(TWIT);}
+                   /* NOTE: I believe that token-literals can just be constructed
+                      and accessed? I am unsure.*/
+"="                 {return TOKEN(ASSIGN);}
+"+="                {return TOKEN(PLUSEQ);}
+"-="                {return TOKEN(MINUSEQ);}
+"*="                {return TOKEN(TIMESEQ);}
+"/="                {return TOKEN(DIVEQ);}
+"%="                {return TOKEN(MODEQ);}
+">>="               {return TOKEN(RSHIFTEQ);}
+"<<="               {return TOKEN(LSHIFTEQ);}
+"&="                {return TOKEN(ANDEQ);}
+"^="                {return TOKEN(XOREQ);}
+"|="                {return TOKEN(OREQ);}
+"&"                 {return TOKEN(AMP);}
+"*"                 {return TOKEN(ASTR);}
+"=="                {return TOKEN(EQ);}
+"!="                {return TOKEN(NEQ);}
+">"                 {return TOKEN(GT);}
+">="                {return TOKEN(GTEQ);}
+"<"                 {return TOKEN(LT);}
+"<="                {return TOKEN(LTEQ);}
+"+"                 {return TOKEN(PLUS);}
+"-"                 {return TOKEN(MINUS);}
+"/"                 {return TOKEN(DIV);}
+"%"                 {return TOKEN(MOD);}
+"|"                 {return TOKEN(BITOR);}
+"^"                 {return TOKEN(XOR);}
+"&&"                {return TOKEN(LAND);}
+"||"                {return TOKEN(LOR);}
                     /* NOTE: all shifts are logical in Eh (no sign extension).*/
-">>"                {yylval.token = RSHIFT;return RSHIFT;}  
-"<<"                {yylval.token = LSHIFT;return LSHIFT;}
-"?"                 {yylval.token = QUERY;return QUERY;}
-"++"                {yylval.token = INC;return INC;}
-"--"                {yylval.token = DEC;return DEC;}
-"~"                 {yylval.token = BITNOT;return BITNOT;}
-"!"                 {yylval.token = LNOT;return LNOT;}
+">>"                {return TOKEN(RSHIFT);}  
+"<<"                {return TOKEN(LSHIFT);}
+"?"                 {return TOKEN(QUERY);}
+"++"                {return TOKEN(INC);}
+"--"                {return TOKEN(DEC);}
+"~"                 {return TOKEN(BITNOT);}
+"!"                 {return TOKEN(LNOT);}
    /*The three brackets, Curly, Larry, and Moe */
-"{"                 {yylval.token = LCURLY;return LCURLY;}
-"}"                 {yylval.token = RCURLY;return RCURLY;}
-"["                 {yylval.token = LLARRY;return LLARRY;}
-"]"                 {yylval.token = RLARRY;return RLARRY;}
-"("                 {yylval.token = LMOE;return LMOE;}
-")"                 {yylval.token = RMOE;return RMOE;}
-":"                 {yylval.token = COLON;return COLON;}
-";"                 {yylval.token = SEMI;return SEMI;}
-","                 {yylval.token = COMMA;return COMMA;}
+"{"                 {return TOKEN(LCURLY);}
+"}"                 {return TOKEN(RCURLY);}
+"["                 {return TOKEN(LLARRY);}
+"]"                 {return TOKEN(RLARRY);}
+"("                 {return TOKEN(LMOE);}
+")"                 {return TOKEN(RMOE);}
+":"                 {return TOKEN(COLON);}
+";"                 {return TOKEN(SEMI);}
+","                 {return TOKEN(COMMA);}
 
 
 \"[^\"]*\"  { /*This is a string literal.
@@ -228,12 +269,9 @@ ALPHA_CHARACTER ([\._]|{LETTER})
                 TODO: update this comment once escape characters are handled.
                 */
 
-                std::string *str_const_heap = new std::string(yytext, yyleng);
-                *str_const_heap = replace_escape_chars(yytext);
+                std::string string_const = replace_escape_chars(yytext);
                 
-                /* NOTE: this is planned to be changed over to move semantics */
-                yylval.str = str_const_heap;
-                return STRING_CONST;
+                return DATA_TOKEN(STRING_CONST, string_const);
 
 }
  
@@ -254,7 +292,7 @@ ALPHA_CHARACTER ([\._]|{LETTER})
    /* Create a string from yytext. */
    std::string identifier{yytext};
    if (identifier.size() > IDENTIFIER_LIMIT){
-     std::cerr << "INVALID IDENTIFIER SIZE: " << identifier.size()
+     std::cerr << loc << ": " << "INVALID IDENTIFIER SIZE: " << identifier.size()
       << "Must be lower than " << IDENTIFIER_LIMIT << std::endl;
       yyterminate();
    }
@@ -279,13 +317,7 @@ ALPHA_CHARACTER ([\._]|{LETTER})
      });
    }
     
-   std::string *idt_heap = new std::string(identifier);
- 
-   /* Move the string struct to the heap before returning. 
-      TODO: swap to unique_ptr and move semantics (bison).
-   */
-   yylval.str = idt_heap;
-   return IDENTIFIER;
+   return DATA_TOKEN(IDENTIFIER, identifier);
 
 }
 
@@ -296,8 +328,7 @@ ALPHA_CHARACTER ([\._]|{LETTER})
   */
 
   unsigned long long out = std::stoull(yytext, nullptr, 8);
-  yylval.integer = (size_t) out;
-  return NUMBER;
+  return DATA_TOKEN(NUMBER, (size_t) out);
 }
 
 {NONZERO_DIGIT}{DIGIT}* {
@@ -305,8 +336,7 @@ ALPHA_CHARACTER ([\._]|{LETTER})
       std::stoull(string) will implicitly parse base 10
      */
   unsigned long long out = std::stoull(yytext);
-  yylval.integer = (size_t) out;
-  return NUMBER;
+  return DATA_TOKEN(NUMBER, (size_t) out);
 }
 
 ${HEX_DIGIT}+ {
@@ -316,13 +346,12 @@ ${HEX_DIGIT}+ {
   /* The first character is $--skip it and contruct the 
      string from the hex digits.*/
   unsigned long long out = std::stoull(yytext + 1, nullptr, 16);
-  yylval.integer = (size_t) out;
-  return NUMBER;
+  return DATA_TOKEN(NUMBER, (size_t) out);
 }
           
 [[:space:]] { /* Eat whitespace */ }
 
-.       {std::cerr << "Unknown token!" << " " << yytext << std::endl; yyterminate();}
+.       {std::cerr << loc << ": " << "Unknown token!" << " " << yytext << std::endl; yyterminate();}
 
 %%
 
@@ -357,7 +386,6 @@ std::string replace_escape_chars(const std::string& in_str){
             }
           default:
             {replaced.push_back(ch);
-             replaced.push_back(ch2);
              i++;
              break;
             }

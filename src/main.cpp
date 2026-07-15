@@ -1,5 +1,6 @@
 #include "ast.hpp"
 #include "compiler_context.hpp"
+#include "driver.hpp"
 #include "link.hpp"
 #include <cassert>
 #include <filesystem>
@@ -21,10 +22,16 @@ static const auto VERSION = "0.0.1";
 void print_help();
 void cleanup();
 // TODO: consider just handling this using fs path methods.
+// TODO: -just remove- path handles this tersely.
 bool ends_with(std::string_view target, std::string_view suffix);
+
+// Decide whether to encapsulate these within a Compiler class.
+// Or, move processing functions over to driver.cpp
 void process_file(const CompilerContext &ctx, const fs::path &file);
 void collect_translation_units(const std::vector<fs::path> &o_files);
 
+// TODO: remove this yy* stuff - using the C++ api instead now so it's
+// got class instances.
 extern int yyparse(void);
 // I -assume- this is an integer.
 // This will get fixed later, but yydebug needs to be set for runtime parse
@@ -34,7 +41,12 @@ extern int yydebug;
 extern void yyrestart(FILE *);
 
 // ASTProgram is functionally identical to ASTStatementList
-extern ASTStatementList *program;
+// This will now be in a unique_ptr in ParserDriver after parsing.
+//
+// TODO: this needs to be deleted -> parser.y has been moved over to C++ api
+// A ParserDriver encapsulates the parsing so construct appropriately
+// and call its parse method.
+ASTStatementList *program;
 
 // This is the path to the system's tmp into which all compilation units are
 // compiled. Should this be in the global scope? Probably not.
@@ -132,7 +144,9 @@ void print_help() {
 }
 
 // TODO: this should probably return an error code/result.
-// TODO TWICE: this could and probalby should take fs::path*
+// TODO: This needs to use the Driver classes ->
+// It's undecided whether the entire compiler state will be encapsulated
+// yet, but this driver code could live in driver.hpp.
 void process_file(CompilerContext const &ctx, const fs::path &file) {
   // Create the temporary file stub (it still has .eh)
   // This will get replaced depending on what exactly we're doing with it.

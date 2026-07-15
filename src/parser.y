@@ -1,23 +1,55 @@
-%{
+  /* Minimum bison version -- need at least 3 for cpp*/
+%require "3.8"
+%language "c++"
+%skeleton "lalr1.cc" /* This is the c++ skeleton file */
+  /* Bison already has an output header directive in the makefile.
+     No need for %header */
+
+ /* This should generate the header for tokens.*/
+%defines
+
+ /* Parser goes in this namespace. */
+%name-prefix="yy"
+
+ /* Parser class identifier, yy::Parser*/
+%define api.parser.class {Parser}
+ 
+ /* Generate location class that the lexer can use. */
+%location
+
+  /* Generate construtors for each token. */
+%define api.token.constructor
+ /* Use variant type for $1..$n and $$ instead of the old union.*/
+%define api.value.type variant
+
+%define parse.trace
+%define parse.error  verbose
+
+%code requires {
+  /* Add any includes, forward declarations here.*/
   #include<iostream>
   #include<memory>
   #include<vector>
   #include "ast.hpp"
-  /* For runtime debugging. */
-  #define YYDEBUG 1
+   /* This contains ParserDriver class that will
+      hold the final AST.
 
-  ASTStatementList *program; /* Root of the final ast */
+      It has an internal unique pointer to ASTStatement that 
+      can be consumed via method call after parsing (if it went properly).
+      */
+  #include "driver.hpp"
+
   extern int yylex();
-  /*TODO: look into how to implement yyerror with locations and such.
-    Right now, this is very bare-bones. Location data is todo*/
-  void yyerror(const char *s) { std::cerr << "PARSE ERROR: " << s << std::endl;}
+
+  using Token = yy::Parser::token_kind_type;
 
 %}
 
- /*
-    ** WHEN ** the parser is error-free, process the output and
-    check the parse trees.
- */
+%code 
+{
+  /* Define yylex: must have the same signature in lexer.l  */
+  yy::Parser::symbol_type yylex(void* lexer, yy::location& loc, ParserDriver& driver);
+}
 
 /* NOTE: I think it -should- be possible to handle the manifests (macros)
    as part of the grammar parsing--as far as I know, it's possible to
@@ -25,99 +57,51 @@
    More on this in implementation_notes.txt
 */
 
-/*Add class pointers as required
-  NOTE: this should be swapped over to std::variant -> but this will
-  require significant changes to the flex lexer.
-  
-  Bison does support move semantics, but the flex lexing api changes
-  over from the union to yylval -> build<...> to call a std::variant constructor.
-
-*/
-
-  /* MAJOR NOTE: look into bison's mechanisms for cheating the grammar
-     the specification sheet is written with explicit evaluation rules
-     so that the <value> production is well-defined.
-
-     (Or: refactor problematic productions like:
-        value binop value so that they're only left-recursive. )
-  */
-
-%union{
-  AST *ast; 
-  ASTExpr *expr;
-  ASTStatement *statement;
-  ASTStatementList* statement_list;
-  std::vector<std::unique_ptr<ASTExpr>> *exprs;
-  std::vector<std::unique_ptr<ASTStatement>> *statements;
-  std::string *str;
-  int token;
-  /* *** parsing from a literal character to char happens in lexing,
-         this includes the escape character swapping *** */
-  char character;
-  /* *** parsing from literal chars to size_t happens in lexing *** */
-  size_t integer;
-}
-
-%{
-  /* The swap to move semantics and std::variant is TODO: */
-  /*using std::unique<AST> = ASTRc; */
-%}
-
 
   /* NONTERMINALS */
 
-  /*NOTE: program -could- be upcasted to ASTStatement.
-    For now, this is easier to reason about,
-
-    But it should probably be swapped over to unique pointer.
-  */
-%type <statement_list> program
+ /* NOTE: these -always- need to be explicitly moved with std::move
+    when pulling out of bison variables. */
+%nterm <std::unique_ptr<ASTStatement>> program if_statement
 
 /* ALL nonterminals that inherit from ASTExpr should be placed here
    i.e. These result in an actual AST node. */
-%type <expr> identifier value
-/* ALL nonterminals that inherit from ASTSTatement should be placed here
-   i.e. These result in an actual AST node. */
-%type <statement> if_statement 
+%nterm <std::unique_ptr<ASTExpr>> identifier value
 
 /*All nonterminals that evaluate to a vector of ASTExprs should be placed here*/
-%type <exprs> fn_args
+%nterm <std::vector<std::unique_ptr<ASTExpr>>> fn_args
 /*All nonterminals that evaluate to a vector of ASTExprs should be placed here*/
-%type <statements> auto_defns_list
+%nterm <std::vector<std::unique_ptr<ASTStatement>>> auto_defns_list
 
-/* Anything that returns a literal token up the parse tree should be put here */
-%type <token> unary_op
+ /* TODO: Add additional data as required:
+    - Use the ASTClass constructor signatures to guide what specific data should
+      be propagated from nterms.
+ */
+
+  /* Anything that returns a literal token up the parse tree should be put here */
+  /* (This is an alias). */
+%nterm <Token> unary_op
 
   /* NOTE: if the data comes up in its proper type and doesn't need
    further transformation, it doesn't need to be necessarily assigned.
    Bison will call $$ = $1 if it's not assigned.
+   
+    I -assume- this means nullptr/uninitialized data for the current implementation,
+    so this might be able to run a pass over the example code again.
+
+    Hooking into the AST will probably be more useful though.
    */
 
-/* TOKENS */
+/* TERMINALS/TOKENS */
 /* String tokens */
-%token <str> IDENTIFIER STRING_CONST
+%token <std::string> IDENTIFIER STRING_CONST
 /* Char literals */
-%token <character> CHARACTER
+%token <char> CHARACTER
 /* Integral */
-%token <integer> NUMBER
+%token <size_t> NUMBER
 
-/*NOTE: this is still WIP, some tokens might instead be 
-  returned as literal characters if it's easier */
-
-/*NOTE TWICE: I don't know how bison handles tokens
-  -> and it's a little gross to bring parser.hpp into
-     the ast (i.e. a circular dependency) 
-  -> I know it's -much- less error prone to let bison/flex
-     enjoy each others' company than to implement my own
-     token enumeration
-  -> A handcrafted parser avoids this issue, entirely,
-     but for now I think this is probably best to leave to bison/flex
-
-  -> it -should- be fine to bring in parser.hpp into ast.cpp
-     for codegen, but expect there might be some compilation errors due to the circular dependency problem.
-     */
-
-
+  /* NOTE: I believe that bison does generate a separate token class.
+     Use that to put the type information into AST.cpp */
 
 /* KEYWORDS */
 /* auto break case default disable else enable extrn for goto if next return select while repeat */
@@ -192,6 +176,11 @@
       higher precedence than expressions.
   */
 
+ /* If references cause too many problems; use shared_ptr.
+    The ParserDriver instance -must- remain in scope during parsing. */
+%lex-param {void *lexer} {yy::location &loc} {ParserDriver& driver}
+%parse-param {void *lexer} {yy::location &loc} {ParserDriver& driver}
+
 %precedence THEN
 %right ELSE
 %right ASSIGN PLUSEQ MINUSEQ TIMESEQ DIVEQ MODEQ LSHIFTEQ RSHIFTEQ ANDEQ XOREQ OREQ
@@ -233,24 +222,20 @@
 
 %start program
 
-/* TODO: actual grammar productions (see grammar.txt) 
-   The grammar in full uses nonterminals to describe pretty much everthing
-   And the actual set members that make up regexpr are the "terminals" for the most part.
+/* 
+  TODO: finish refactoring over to the C++ API and start hoooking into
+  the AST. This grammar did successfully parse the sample code, 
+  it's assumed to be correct enough.
 
-   For nonterminals that can be described using regular languages (i.e. regexpr)
-   (e.g. string-constant, identifiers, numeric constants, "alpha-character", "printable-ascii", etc.)
-   Handle in the lexer instead -- as they are effectively tokens.
-
-   NOTE TO SELF: WHEN PARSING IDENTIFIERS AND STRING CONSTANTS IN THE STUB
-   REMEMBER TO CALL DELETE ON THE BISON ARGUMENT.
-
-   **AND DO NOT CALL DELETE ON IDENTIFIERS/STRING CONSTANTS IN HIGHER
-   NONTERMINAL SYMBOLS**
+  Further testing needs to continue once the AST is built
+    - I need to see the tree to confirm whether the precedence wiggling is 
+      resulting in a correct tree.
 */
 
 %%
 
   /* Top level eh-program */
+
 program : module {std::cout << "Parsed a module!" << std::endl;}
         | program module {std::cout << "Parsed multiple modules!" << std::endl;}
         ;
