@@ -76,11 +76,11 @@
     */
 
 %nterm <std::unique_ptr<ASTStatementList>> program statement_list
-%nterm <std::unique_ptr<ASTStatement>> module function external statement simple_statement auto_statement extern_statement if_statement select_statement alternative_statement iterative_statement goto_statement decl_statement transfer_statement interrupt_control_statement twit_statement twit_defn next_statement break_statement return_statement repeat_statement while_statement for_statement asm_template string_select_statement word_select_statement string_case word_case auto_var
+%nterm <std::unique_ptr<ASTStatement>> module function external statement simple_statement auto_statement extern_statement if_statement select_statement alternative_statement iterative_statement goto_statement decl_statement transfer_statement interrupt_control_statement twit_statement twit_defn next_statement break_statement return_statement repeat_statement while_statement for_statement string_select_statement word_select_statement string_case word_case auto_var
 
  /* ALL nonterminals that inherit from ASTExpr should be placed here
    */
-%nterm <std::unique_ptr<ASTExpr>> external_size value numeric string_constant initial_value initial_string list_element auto_size twit_op clob_reg loop_ind constant
+%nterm <std::unique_ptr<ASTExpr>> external_size value numeric string_constant initial_value initial_string list_element auto_size twit_op clob_reg asm_template  loop_ind constant
 
 /*All nonterminals that evaluate to a vector of ASTExprs should be placed here*/
 %nterm <std::vector<std::unique_ptr<ASTExpr>>> fn_args initial_list list output_operands input_operands twit_ops clobbered_registers clob_regs arg_list
@@ -280,7 +280,7 @@
 
 start: program {
       std::cout << "Parsed a program!" << std::endl;
-          driver -> accept_ast_root(std::move($1));
+          driver.accept_ast_root(std::move($1));
      }
 
 program : module {
@@ -297,7 +297,7 @@ program : module {
         }
         | program module {
             std::cout << "Parsed multiple modules!" << std::endl;
-            $1 -> add.statement(std::move($2));
+            $1 -> add_statement(std::move($2));
             $$ = std::move($1); 
         }
         ;
@@ -322,7 +322,7 @@ external : identifier initial_value SEMI
             std::cout << "Parsed an external string!" << std::endl;
             /* This is a unique ptr to ASTNumber, which can be null.
                Per the specification, a null in this case is treated as 0*/ 
-            size_node = std::move($3);
+            std::unique_ptr<ASTExpr> size_node = std::move($3);
             size_t init_size;
             if (size_node) {
               assert(size_node -> type() == ASTType::ASTNumber && "initial_value not ASTNumber as expected.");
@@ -343,10 +343,12 @@ external : identifier initial_value SEMI
             std::cout << "Parsed an external word array!" << std::endl; 
 
             /* This is a unique ptr to ASTNumber, which can be null */ 
-            size_node = std::move($3);
+            std::unique_ptr<ASTExpr> size_node = std::move($3);
             size_t init_size;
             if (size_node) {
-              init_sie = size_node -> value();
+              assert(size_node -> type() == ASTType::ASTNumber && "initial_value not ASTNumber as expected.");
+              ASTNumber& num = *static_cast<ASTNumber*>(size_node.get());
+              init_size = num.value();
             } else {
               init_size = 0;
             }
@@ -385,7 +387,7 @@ initial_string : {/* NULL */
                | string_constant { $$ = std::move($1);}
                ;
 
-initial_list : { /* NULL */ $$ = std::vector<ASTExpr>{};}
+initial_list : { /* NULL */ $$ = std::vector<std::unique_ptr<ASTExpr>>{};}
              | list { 
               /* This propagates the list up to the global array.
                  Since this language doesn't distinguish between types,
@@ -400,7 +402,7 @@ initial_list : { /* NULL */ $$ = std::vector<ASTExpr>{};}
    recursive when it comes to list declarations with the production . */
 list : list_element { 
       /* Propagate this up.*/
-     $$ = std::vector<ASTExpr>{std::move($1)}; 
+     $$ = std::vector<std::unique_ptr<ASTExpr>>{std::move($1)}; 
      }
      | list COMMA list_element {
         /* Move the list element into the growing list
@@ -446,14 +448,10 @@ function : identifier LMOE param_list RMOE statement {
             /* If the param_list is a single vector with "?",
                just ignore it.
                */
-           std::vector<std::string> args;
-           if ($3.size() == 1 && $3[0] == "?") {
-             args{};
-           } else {
-             args = std::move($3);
-           }
+           std::vector<std::string> args{};
+           if ($3.empty() || ($3.size() == 1 && $3[0] == "?")) args = std::move($3);
            auto fn_def = ASTFnDefn(std::move($1), args, std::move($5));
-           $$ = std::make_unique<ASTExpr>(std::move(fn_def));
+           $$ = std::make_unique<ASTStatement>(std::move(fn_def));
         }
         ;
 
@@ -501,7 +499,9 @@ param_list : {  /* Null*/
         - 
        */
 formal_param_list : identifier {
-                $$ = std::vector<std::string>(std::move($1));
+                  std::vector<std::string> vec{1};
+                  vec.push_back(std::move($1));
+                  $$ = std::move(vec);
                   }
                | formal_param_list identifier {
                  $1.push_back(std::move($2));
@@ -561,8 +561,9 @@ statement : simple_statement SEMI {
           }
           ;
 statement_list : statement {
-                  std::vector<ASTStatement> stmts{std::move($1)};
-                  auto list = ASTStatementList(stmts);
+                  std::vector<std::unique_ptr<ASTStatement>> stmts{};
+                  stmts.push_back(std::move($1));
+                  auto list = ASTStatementList(std::move(stmts));
                   $$ = std::make_unique<ASTStatementList>(std::move(list));
                }
                | statement_list statement { 
@@ -652,7 +653,10 @@ auto_var: identifier { std::cout << "Word Autovar!" << std::endl;
           /* a[size] -> a word array decl.*/
         | identifier LLARRY auto_size RLARRY  {
           std::cout << "Array Autovar!" << std::endl;
-          size_t arr_size = $3 -> value();
+          std::unique_ptr<ASTExpr> num = std::move($3);
+          assert(num -> type() == ASTType::ASTNumber && "Type Invariant violated in auto_size production.");
+          ASTNumber a_size = *static_cast<ASTNumber*>(num.release());
+          size_t arr_size = a_size.value();
           auto var = ASTArrayVariable(std::move($1), arr_size);
           $$ = std::make_unique<ASTStatement>(std::move(var));
         
@@ -660,7 +664,10 @@ auto_var: identifier { std::cout << "Word Autovar!" << std::endl;
           /* str{size} -> a byte array decl.*/
         | identifier LCURLY auto_size RCURLY {
           std::cout << "String Autovar!" << std::endl;
-          size_t arr_size = $3 -> value();
+          std::unique_ptr<ASTExpr> num = std::move($3);
+          assert(num -> type() == ASTType::ASTNumber && "Type Invariant violated in auto_size production.");
+          ASTNumber a_size = *static_cast<ASTNumber*>(num.release());
+          size_t arr_size = a_size.value();
           auto var = ASTStringVariable(std::move($1), arr_size);
           $$ = std::make_unique<ASTStatement>(std::move(var));
         }
@@ -816,20 +823,22 @@ asm_template: string_constant{ std::cout << "Parsed asm template!" << std::endl;
             }
             ;
 
-output_operands: {$$ = std::vector<std::unique_ptr<ASTExpr>>>{};}
+output_operands: {$$ = std::vector<std::unique_ptr<ASTExpr>>{};}
                | twit_ops {std::cout << "Parsed output operands!" << std::endl;
                   $$ = std::move($1);
                }
                ;
 
-input_operands: {$$ = std::vector<std::unique_ptr<ASTExpr>>>{};}
+input_operands: {$$ = std::vector<std::unique_ptr<ASTExpr>>{};}
               | twit_ops{ std::cout << "Parsed input operands!" << std::endl;
                   $$ = std::move($1);
               }
               ;
 
 twit_ops : twit_op {
-         $$ = std::vector<std::unique_ptr<ASTExpr>>(std::move($1));
+           std::vector<std::unique_ptr<ASTExpr>> ops{1};
+           ops.push_back(std::move($1));
+           $$ = std::move(ops);
          }
        | twit_ops COMMA twit_op {
          /* This has to build the vector of ASTTwitOp */
@@ -842,21 +851,27 @@ twit_ops : twit_op {
 twit_op : string_constant LMOE identifier RMOE {
           /* This has to build the ASTTwitOp: 
              m_constraint = STRING_CONST
-             m_identifier = identifier
+             m_identifier = ASTExpr (ASTVariableExpr).
              return std::make_unique(ASTTwitOp)
           */
-          auto op = ASTTwitOp(std::move($1), std::move($3));
+
+          auto id = std::make_unique<ASTExpr>(ASTVariableExpr(std::move($3)));
+          auto op = ASTTwitOp(std::move($1), std::move(id));
           $$ = std::make_unique<ASTExpr>(std::move(op));
        }
        ;
 
-clobbered_registers: {$$ = std::vector<std::unique_ptr<ASTExpr>>;}
+clobbered_registers: {$$ = std::vector<std::unique_ptr<ASTExpr>>{};}
                    | clob_regs { std::cout << "Parsed clobbered registers!" << std::endl;
                                  $$ = std::move($1);}
                    ;
 
 
-clob_regs: clob_reg {$$ = std::vector<std::unique_ptr<ASTExpr>>{std::move($1)};}
+clob_regs: clob_reg {
+         std::vector<std::unique_ptr<ASTExpr>> vec{1};
+         vec.push_back(std::move($1));
+         $$ = std::move(vec);
+         }
          | clob_regs COMMA clob_reg {
            /* This has to build the vector of clobbered registers */
            $1.push_back(std::move($3));
@@ -907,7 +922,11 @@ string_select_statement: SELECT LCURLY value RCURLY LCURLY string_case_list RCUR
                        }
                        ;
 
-string_case_list: string_case { $$= std::vector(std::move($1)); }
+string_case_list: string_case { 
+                    std::vector<std::unique_ptr<ASTStatement>> vec{1};
+                    vec.push_back(std::move($1));
+                    $$= std::move(vec);
+                }
                 | string_case_list string_case { 
                     /* This has to build the vector of cases. */
                     $1.push_back(std::move($2));
@@ -941,7 +960,7 @@ string_case: CASE string_constant COLON statement {
               auto a_type = s_case -> type();
               assert((a_type == ASTType::ASTStringCase || a_type == ASTType::ASTDefaultCase) && "Type mismatch in String-Case parsing.");
 
-              if (a_type == ASTType::StringCase) {
+              if (a_type == ASTType::ASTStringCase) {
                 auto sc = std::unique_ptr<ASTStringCase>(static_cast<ASTStringCase*>(s_case.release()));
                 sc -> add_case(std::move($2));
                 $$ = std::move(sc); 
@@ -949,15 +968,15 @@ string_case: CASE string_constant COLON statement {
                 /* Consume the innards of the default case (i.e. rip out the statement) 
                    and construct a string-case with holds_default set to true.
                    s_case (old) will die at the end of this scope. */
-                auto dc = std::unique_ptr<ASTDefaultCase>(static_cast<ASTDefaultCase*>(s_case.release()));
-                auto new_s_case = ASTStringCase(std::move(*d_case)); 
+                ASTDefaultCase dc = std::move(*static_cast<ASTDefaultCase*>(s_case.release()));
+                auto new_s_case = ASTStringCase(std::move(dc)); 
                 $$ = std::make_unique<ASTStatement>(std::move(new_s_case));
               }
               
            }
            | DEFAULT COLON statement {
               /* Returns ASTDefault */ 
-              auto def = ASTDefault(std::move($3));
+              auto def = ASTDefaultCase(std::move($3));
               $$ = std::make_unique<ASTStatement>(std::move(def));
            }
            ;

@@ -188,7 +188,7 @@ public:
     m_ffi = m_name.rfind(FFI_PREFIX, 0) == 0;
   }
 
-  explicit ASTFnDefn(const std::string name, std::vector<std::string> args,
+  explicit ASTFnDefn(const std::string &&name, std::vector<std::string> args,
                      std::unique_ptr<ASTStatement> block)
       : ASTStatement{ASTType::ASTFnDefn}, m_name{std::move(name)},
         m_args{std::move(args)}, m_block{std::move(block)} {
@@ -220,7 +220,7 @@ public:
       : ASTStatement{ASTType::ASTGlobalNumber}, m_name{name},
         m_initial_value{std::move(init)} {}
 
-  explicit ASTGlobalNumber(const std::string name,
+  explicit ASTGlobalNumber(const std::string &&name,
                            std::unique_ptr<ASTExpr> init)
       : ASTStatement{ASTType::ASTGlobalNumber}, m_name{std::move(name)},
         m_initial_value{std::move(init)} {}
@@ -245,7 +245,7 @@ public:
       : ASTStatement{ASTType::ASTGlobalArray}, m_name{name}, m_size{size},
         m_initial_values{std::move(initial_values)} {}
 
-  explicit ASTGlobalArray(const std::string name, size_t size,
+  explicit ASTGlobalArray(const std::string &&name, size_t size,
                           std::vector<std::unique_ptr<ASTExpr>> initial_values)
       : ASTStatement{ASTType::ASTGlobalArray}, m_name{std::move(name)},
         m_size{size}, m_initial_values{std::move(initial_values)} {}
@@ -270,7 +270,7 @@ public:
       : ASTStatement{ASTType::ASTGlobalString}, m_name{name}, m_size{size},
         m_initial_string{std::move(initial_string)} {}
 
-  explicit ASTGlobalString(const std::string name, size_t size,
+  explicit ASTGlobalString(const std::string &&name, size_t size,
                            std::unique_ptr<ASTExpr> initial_string)
       : ASTStatement{ASTType::ASTGlobalString}, m_name{std::move(name)},
         m_size{size}, m_initial_string{std::move(initial_string)} {}
@@ -309,7 +309,7 @@ public:
   ASTVariableExpr(const std::string &name)
       : ASTExpr{ASTType::ASTVariableExpr}, m_name{name} {}
 
-  explicit ASTVariableExpr(const std::string name)
+  explicit ASTVariableExpr(const std::string &&name)
       : ASTExpr{ASTType::ASTVariableExpr}, m_name{std::move(name)} {}
   LLVMValue *codegen() override;
   auto name() const & -> const std::string & { return m_name; }
@@ -611,7 +611,7 @@ class ASTScalarVariable : public ASTStatement {
 public:
   ASTScalarVariable(const std::string &name)
       : ASTStatement{ASTType::ASTScalarVariable}, m_name{name} {}
-  explicit ASTScalarVariable(const std::string name)
+  explicit ASTScalarVariable(const std::string &&name)
       : ASTStatement{ASTType::ASTScalarVariable}, m_name{std::move(name)} {}
   LLVMValue *codegen() override;
 
@@ -631,7 +631,7 @@ public:
   ASTArrayVariable(const std::string &name, size_t size)
       : ASTStatement{ASTType::ASTArrayVariable}, m_name{name}, m_size{size} {}
 
-  explicit ASTArrayVariable(const std::string name, size_t size)
+  explicit ASTArrayVariable(const std::string &&name, size_t size)
       : ASTStatement{ASTType::ASTArrayVariable}, m_name{std::move(name)},
         m_size{size} {}
   LLVMValue *codegen() override;
@@ -647,7 +647,7 @@ public:
   ASTStringVariable(const std::string &name, size_t size)
       : ASTStatement{ASTType::ASTStringVariable}, m_name{name}, m_size{size} {}
 
-  explicit ASTStringVariable(const std::string name, size_t size)
+  explicit ASTStringVariable(const std::string &&name, size_t size)
       : ASTStatement{ASTType::ASTStringVariable}, m_name{std::move(name)},
         m_size{size} {}
   LLVMValue *codegen() override;
@@ -662,7 +662,7 @@ class ASTGoto : public ASTStatement {
 public:
   ASTGoto(const std::string &label)
       : ASTStatement{ASTType::ASTGoto}, m_label{label} {}
-  explicit ASTGoto(const std::string label)
+  explicit ASTGoto(const std::string &&label)
       : ASTStatement{ASTType::ASTGoto}, m_label{std::move(label)} {}
   LLVMValue *codegen() override;
   auto label() const & -> const std::string & { return m_label; }
@@ -675,7 +675,8 @@ public:
   ASTLabel(const std::string &name, std::unique_ptr<ASTStatement> block)
       : ASTStatement{ASTType::ASTLabel}, m_name{name},
         m_block{std::move(block)} {}
-  explicit ASTLabel(const std::string name, std::unique_ptr<ASTStatement> block)
+  explicit ASTLabel(const std::string &&name,
+                    std::unique_ptr<ASTStatement> block)
       : ASTStatement{ASTType::ASTLabel}, m_name{std::move(name)},
         m_block{std::move(block)} {}
   LLVMValue *codegen() override;
