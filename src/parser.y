@@ -9,13 +9,13 @@
 %defines
 
  /* Parser goes in this namespace. */
-%name-prefix="yy"
+%define api.prefix{yy}
 
  /* Parser class identifier, yy::Parser*/
 %define api.parser.class {Parser}
  
  /* Generate location class that the lexer can use. */
-%location
+%locations
 
   /* Generate construtors for each token. */
 %define api.token.constructor
@@ -73,14 +73,14 @@
     */
 
 %nterm <std::unique_ptr<ASTStatementList>> program statement_list
-%nterm <std::unique_ptr<ASTStatement>> module function statement simple_statement auto_statement extern_statement if_statement select_statement alternative_statement iterative_statement goto_statement decl_statement transfer_statement interrupt_control_statement asm_template string_select_statement word_select_statement string_case word_case
+%nterm <std::unique_ptr<ASTStatement>> module function external statement simple_statement auto_statement extern_statement if_statement select_statement alternative_statement iterative_statement goto_statement decl_statement transfer_statement interrupt_control_statement twit_statement twit_defn next_statement break_statement return_statement repeat_statement while_statement for_statement asm_template string_select_statement word_select_statement string_case word_case auto_var
 
  /* ALL nonterminals that inherit from ASTExpr should be placed here
    */
-%nterm <std::unique_ptr<ASTExpr>> value numeric string_constant initial_value initial_string list_element auto_size twit_op clob_reg
+%nterm <std::unique_ptr<ASTExpr>> external_size value numeric string_constant initial_value initial_string list_element auto_size twit_op clob_reg loop_ind constant
 
 /*All nonterminals that evaluate to a vector of ASTExprs should be placed here*/
-%nterm <std::vector<std::unique_ptr<ASTExpr>>> fn_args initial_list list output_operands input_operands twit_ops clobbered_registers clob_regs
+%nterm <std::vector<std::unique_ptr<ASTExpr>>> fn_args initial_list list output_operands input_operands twit_ops clobbered_registers clob_regs arg_list
 /*All nonterminals that evaluate to a vector of ASTStatements should be placed here*/
 %nterm <std::vector<std::unique_ptr<ASTStatement>>> auto_defns_list string_case_list word_case_list
 
@@ -456,7 +456,7 @@ function : identifier LMOE param_list RMOE statement {
 
 param_list : {  /* Null*/
             std::cout << "This function has no arguments" << std::endl;
-            $$ = std::vector<std::string>();
+            $$ = std::vector<std::string>{};
            }
         | QUERY {
         /* I am not completely confident that this is the proper semantics
@@ -469,7 +469,7 @@ param_list : {  /* Null*/
           std::vector<std::string> qv{"?"};
           $$ = std::move(qv);
         }
-        formal_param_list { /* A list of identifier parameters */ 
+        |formal_param_list { /* A list of identifier parameters */ 
          std::cout << "Parsed a paramater list!" << std::endl;
          $$ = std::move($1);
         }
@@ -613,6 +613,7 @@ simple_statement : decl_statement {
                   auto expr_stat = ASTExpressionStatement(std::move($1));
                   $$ = std::make_unique<ASTStatement>(std::move(expr_stat));
                 }
+                ;
 
 decl_statement: auto_statement {
                 $$ = std::move($1);
@@ -1031,7 +1032,7 @@ word_case: word_comp COLON statement {
 
   /* This is the w-label grammar piece in the specification, minus the default */
 word_comp: CASE numeric { 
-             auto np = std::move($1);
+             auto np = std::move($2);
              assert((np -> type() == ASTType::ASTNumber) && "Type invariant violated in word_comp." );
              auto lhs = std::unique_ptr<ASTNumber>(static_cast<ASTNumber*>(np.release());
              // Copy to the rhs.
@@ -1051,10 +1052,10 @@ word_comp: CASE numeric {
               -> per the semantics in the specification, all comparisons are
                  treated like "select in the interval [min, max]"
            */
-             std::unique_ptr<ASTExpr> np = std::move($2);
+             std::unique_ptr<ASTExpr> np = std::move($3);
              assert((np -> type() == ASTType::ASTNumber) && "Type invariant violated in word_comp." );
              auto side = std::unique_ptr<ASTNumber>(static_cast<ASTNumber*>(np.release()));
-             switch ($1) {
+             switch ($2) {
                case Binop::Lt: {
                  /* Side is RHS -noninclusive: select has to be strictly-less than side */
                  /* Codegen is all inclusive for simplicity, so the offset is done here.*/
@@ -1128,9 +1129,9 @@ word_comp: CASE numeric {
                       and let llvm's optimizer prune out the dead code.
            */
 
-            std::unique_ptr<ASTExpr> p_lhs = std::move($1);
+            std::unique_ptr<ASTExpr> p_lhs = std::move($2);
             auto lhs = std::unique_ptr<ASTNumber>(static_cast<ASTExpr*>(p_lhs.release()));
-            std::unique_ptr<ASTExpr> p_rhs = std::move($3);
+            std::unique_ptr<ASTExpr> p_rhs = std::move($4);
             auto rhs = std::unique_ptr<ASTNumber>(static_cast<ASTExpr*>(p_rhs.release()));
             
             if (lhs -> value() > rhs -> value ()) {
@@ -1203,7 +1204,7 @@ loop_ind: { /* Null */
         /* <value> is essentially equivalent to B's rvalue semantics. */
 
 value : LMOE value RMOE {
-        $$ = std:move($1);
+        $$ = std:move($2);
       }
              /* ASTWordDeref, ASTStringDeref, IDENTIFIER are lvalues. */
       /* These next three rules are lvalues (in addition to byte_name) */
@@ -1226,7 +1227,7 @@ value : LMOE value RMOE {
               -> identifier is lhs, rhs is ASTNumber(0)
       */
         std::cout << "Parsed a dereference operation!" << std::endl;
-        std::unique_ptr<ASTExpr> lhs = std::move($1);
+        std::unique_ptr<ASTExpr> lhs = std::move($2);
         /* Rhs is just 0*/
         auto rhs = std::make_unique<ASTExpr>(ASTNumber(0));
         auto deref = ASTWordDeref(std::move(lhs), std::move(rhs));
@@ -1650,7 +1651,7 @@ constant: string_constant {
              it'll be "char" type, but it should be fine to cast to uint8_t
           */
           auto byte = ASTByte((uint8_t) $1);
-          $$ = std::make_unique(std::move(byte)); 
+          $$ = std::make_unique<ASTExpr>(std::move(byte)); 
         }
         ;
 
