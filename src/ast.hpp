@@ -360,6 +360,7 @@ class ASTUnaryop : public ASTExpr {
   Unop m_op;
   std::unique_ptr<ASTExpr> m_expr;
 
+public:
   ASTUnaryop(Unop op, std::unique_ptr<ASTExpr> expr)
       : ASTExpr{ASTType::ASTUnaryop}, m_op{op}, m_expr{std::move(expr)} {}
   LLVMValue *codegen() override;
@@ -484,6 +485,7 @@ public:
   ASTNumber(size_t val) : ASTExpr{ASTType::ASTNumber}, m_val{val} {}
   LLVMValue *codegen() override;
   auto value() const & -> const size_t & { return m_val; }
+  auto value() & -> size_t & { return m_val; }
 };
 
 class ASTByte : public ASTExpr {
@@ -509,8 +511,6 @@ class ASTStringConst : public ASTExpr {
 public:
   ASTStringConst(const std::string &val)
       : ASTExpr{ASTType::ASTStringConst}, m_value{val} {}
-  explicit ASTStringConst(const std::string val)
-      : ASTExpr{ASTType::ASTStringConst}, m_value{std::move(val)} {}
 
   explicit ASTStringConst(const std::string &&val)
       : ASTExpr{ASTType::ASTStringConst}, m_value{std::move(val)} {}
@@ -717,9 +717,9 @@ class ASTFor : public ASTStatement {
 
 public:
   ASTFor(std::unique_ptr<ASTExpr> start, std::unique_ptr<ASTExpr> end,
-         std::unique_ptr<ASTExpr> step)
+         std::unique_ptr<ASTExpr> step, std::unique_ptr<ASTStatement> body)
       : ASTStatement{ASTType::ASTFor}, m_start{std::move(start)},
-        m_end{std::move(end)}, m_step{std::move(step)}
+        m_end{std::move(end)}, m_step{std::move(step)}, m_body{std::move(body)}
 
   {}
   LLVMValue *codegen() override;
