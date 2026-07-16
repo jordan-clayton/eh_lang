@@ -45,6 +45,10 @@ enum class ASTType {
   ASTGlobalArray,
   ASTGlobalString,
   // EXPRESSIONS
+  // NOTE: the grammar allows compile-time list literals of arbitrary size and
+  // nesting. This node should appear in the global declarations -only-
+  ASTExprList,
+  //
   ASTVariableExpr,
   ASTBinop,
   ASTUnaryop,
@@ -57,6 +61,7 @@ enum class ASTType {
   ASTByte,
   ASTStringConst,
   ASTTwitOp,
+  ASTTernary,
   // STATEMENTS
   ASTAuto,
   ASTExtern,
@@ -79,4 +84,6 @@ enum class ASTType {
   ASTTwit,
   ASTInterruptControl,
   ASTStatementList,
+  ASTNop,
+  ASTExpressionStatement,
 };

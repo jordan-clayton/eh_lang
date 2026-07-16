@@ -38,7 +38,7 @@ install: all
 
 .PHONY: $(SRC)/parser.cpp
 $(SRC)/parser.cpp: $(SRC)/parser.y
-	bison -Wcounterexamples -v -d -o $@ $^
+	bison -Wcounterexamples -v -o $@ $^
 
 .PHONY: $(SRC)/parser.hpp
 $(SRC)/parser.hpp: $(SRC)/parser.cpp 

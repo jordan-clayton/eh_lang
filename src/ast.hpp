@@ -1,10 +1,24 @@
 #pragma once
 #include "ast_types.hpp"
-#include <llvm/IR/Value.h>
+#include "ops.hpp"
 #include <memory>
 #include <string>
 #include <vector>
 
+// TODO: swap int-op over to the token enum.
+//
+// TODO: Consider making an ASTTernary if the codegen for
+// ASTIf is too divergent from how it appears in the kaleidoscope tutorial (ch
+// 5) (ch.5 is exactly how that codegen for ternary should work).
+//
+// NOTE: consider adding move-constructors that take in strings by value.
+// A lot of this might result in unnecessary copying.
+
+// Forward declare LLVM values, everythings going into
+// ast.cpp (or ast_llvm.cpp)
+namespace llvm {
+class Value;
+}
 using LLVMValue = llvm::Value;
 
 static constexpr auto FFI_PREFIX = "c_";
@@ -123,7 +137,7 @@ public:
 //    - If it doesn't, then return "undefined"
 class ASTFnDefn : public ASTStatement {
   std::string m_name;
-  std::vector<std::unique_ptr<ASTExpr>> m_args;
+  std::vector<std::string> m_args;
   std::unique_ptr<ASTStatement> m_block;
 
   // Same comment as above - these two AST nodes need to agree on the ffi
@@ -159,7 +173,7 @@ class ASTFnDefn : public ASTStatement {
   bool m_ffi = false;
 
 public:
-  ASTFnDefn(const std::string &name, std::vector<std::unique_ptr<ASTExpr>> args,
+  ASTFnDefn(const std::string &name, std::vector<std::string> args,
             std::unique_ptr<ASTStatement> block)
       : ASTStatement{ASTType::ASTFnDefn}, m_name{name}, m_args{std::move(args)},
         m_block{std::move(block)} {
@@ -171,6 +185,17 @@ public:
     // (But this is probably how starts_with() is implemented in the stdlib
     // anyway,
     //   so this is fine--at most it's going to be a single 4-byte comparison)
+    m_ffi = m_name.rfind(FFI_PREFIX, 0) == 0;
+  }
+
+  explicit ASTFnDefn(const std::string name, std::vector<std::string> args,
+                     std::unique_ptr<ASTStatement> block)
+      : ASTStatement{ASTType::ASTFnDefn}, m_name{std::move(name)},
+        m_args{std::move(args)}, m_block{std::move(block)} {
+
+    if (m_name.size() < FFI_PREFIX_LEN) {
+      return;
+    }
     m_ffi = m_name.rfind(FFI_PREFIX, 0) == 0;
   }
 
@@ -195,6 +220,11 @@ public:
       : ASTStatement{ASTType::ASTGlobalNumber}, m_name{name},
         m_initial_value{std::move(init)} {}
 
+  explicit ASTGlobalNumber(const std::string name,
+                           std::unique_ptr<ASTExpr> init)
+      : ASTStatement{ASTType::ASTGlobalNumber}, m_name{std::move(name)},
+        m_initial_value{std::move(init)} {}
+
   auto name() const & -> const std::string & { return m_name; }
 
   LLVMValue *codegen() override;
@@ -214,6 +244,11 @@ public:
                  std::vector<std::unique_ptr<ASTExpr>> initial_values)
       : ASTStatement{ASTType::ASTGlobalArray}, m_name{name}, m_size{size},
         m_initial_values{std::move(initial_values)} {}
+
+  explicit ASTGlobalArray(const std::string name, size_t size,
+                          std::vector<std::unique_ptr<ASTExpr>> initial_values)
+      : ASTStatement{ASTType::ASTGlobalArray}, m_name{std::move(name)},
+        m_size{size}, m_initial_values{std::move(initial_values)} {}
   LLVMValue *codegen() override;
   auto name() const & -> const std::string & { return m_name; }
   auto size() const & -> const size_t & { return m_size; }
@@ -234,9 +269,31 @@ public:
                   std::unique_ptr<ASTExpr> initial_string)
       : ASTStatement{ASTType::ASTGlobalString}, m_name{name}, m_size{size},
         m_initial_string{std::move(initial_string)} {}
+
+  explicit ASTGlobalString(const std::string name, size_t size,
+                           std::unique_ptr<ASTExpr> initial_string)
+      : ASTStatement{ASTType::ASTGlobalString}, m_name{std::move(name)},
+        m_size{size}, m_initial_string{std::move(initial_string)} {}
   LLVMValue *codegen() override;
   auto name() const & -> const std::string & { return m_name; }
   auto size() const & -> const size_t & { return m_size; }
+};
+
+// The only use for this class (as of this moment)
+// is to handle arbitrarily nested initialization lists in the global scope.
+// A global array can be: A[] 1, 2, [a, b, c], [x, "hello"], 3...
+// (And this is legal since words = numbers = pointers)
+class ASTExprList : public ASTExpr {
+  std::vector<std::unique_ptr<ASTExpr>> m_exprs;
+
+public:
+  ASTExprList(std::vector<std::unique_ptr<ASTExpr>> exprs)
+      : ASTExpr(ASTType::ASTExprList), m_exprs{std::move(exprs)} {}
+  LLVMValue *codegen() override;
+
+  void add_expr(std::unique_ptr<ASTExpr> expr) {
+    m_exprs.push_back(std::move(expr));
+  }
 };
 
 // This is a load for an auto/extern variable
@@ -251,6 +308,9 @@ class ASTVariableExpr : public ASTExpr {
 public:
   ASTVariableExpr(const std::string &name)
       : ASTExpr{ASTType::ASTVariableExpr}, m_name{name} {}
+
+  explicit ASTVariableExpr(const std::string name)
+      : ASTExpr{ASTType::ASTVariableExpr}, m_name{std::move(name)} {}
   LLVMValue *codegen() override;
   auto name() const & -> const std::string & { return m_name; }
 };
@@ -284,135 +344,47 @@ public:
 //    - String pointers are byte-reference, so there's no pointer arithmetics.
 //
 class ASTBinop : public ASTExpr {
-  int m_op;
+  Binop m_op;
   std::unique_ptr<ASTExpr> m_lhs, m_rhs;
 
 public:
-  ASTBinop(int op, std::unique_ptr<ASTExpr> lhs, std::unique_ptr<ASTExpr> rhs)
+  ASTBinop(Binop op, std::unique_ptr<ASTExpr> lhs, std::unique_ptr<ASTExpr> rhs)
       : ASTExpr{ASTType::ASTBinop}, m_op{op}, m_lhs{std::move(lhs)},
         m_rhs{std::move(rhs)} {}
   LLVMValue *codegen() override;
-  auto op() const & -> const int & { return m_op; }
+  auto op() const & -> const Binop & { return m_op; }
 };
 
 // Pre/postinc -> perhaps these may be best handled as separate AST nodes...
 class ASTUnaryop : public ASTExpr {
-  int m_op;
+  Unop m_op;
   std::unique_ptr<ASTExpr> m_expr;
 
-  ASTUnaryop(int op, std::unique_ptr<ASTExpr> expr)
+  ASTUnaryop(Unop op, std::unique_ptr<ASTExpr> expr)
       : ASTExpr{ASTType::ASTUnaryop}, m_op{op}, m_expr{std::move(expr)} {}
   LLVMValue *codegen() override;
-  auto op() const & -> const int & { return m_op; }
+  auto op() const & -> const Unop & { return m_op; }
 };
 
-// NOTE: This may be condensed into a single ASTDeref, depending on how easy it
-// is to express pointer arithmetic with LLVM's IRBuilder.
-//
-// NOTE TWICE: These are explicitly for ARRAY/BYTE INDEXING, and not the
-// dereferencing operator *identifier -> they will lower down to very similar if
-// not identical code, but array references are more like a binop with extra
-// jazz.
-// -> Further NOTE: I'm not 100% sure if it'll be an issue, but it might be
-// difficult to determine
-//    which of the m_lhs/m_rhs is the base pointer.
-//
-// -> TODO: note in the documentation that at least -one- of the two
-//    arguments -must- be an absolute pointer.
-//
-// -> the typeless semantics make this... difficult, since there's nothing
-//    in the grammar or the semantics that explicitly forbid swapping between
-//    words as signed integers, or words as signed pointers
-//    -- since they are just words -- and the spec places responsibility on
-//    -- the programmer to write a correct program, I'm not sure how to approach
-//    So, in-essence, I don't quite know whether it's possible to actually
-//    know this without a dynamic metadata stack.
-//    I am unsure.
-//
-// * HOWEVER * it is such that the semantics explicitly say -how- to implement
-//   arrays and strings, and that their form should -be- a pointer.
-//
-// - I think a reasonable assumption to make here is to add a small amount of
-//   metadata.
-//   If pointer information is known at compile time, add it to the symbol
-//   table.
-//
-//   --> it has to be known whether the symbol is an identifier to pre-look up
-//       metadata added to the symbol table, which is a chicken-and-egg problem.
-//
-//   --> Tracking identifiers during parse time could alleviate the problem,
-//       but again, inheritance hierarchies hide that information
-//
-//   --> interrogating type information at runtime with typeid/casting is
-//       probably not particularly smart, since it's extremely expensive.
-//
-//    --> Polymorphism is extremely cheap and OOP-y. Consider a virtual methoda
-//    --> But most cheap is to treat the inheritance hierarchy like a tagged
-//        union (i.e. how this would be done in Rust or C),
-//        an enumeration identifier in the base class is going to be (nearly)
-//        free.
-//        (TODO: once all concrete AST nodes are added, create the enum.
-//
-//    --> On amgibuous semantics (i.e. Both are integers), I think the most
-//        reasonable thing to do here is to treat the lhs as the pointer.
-//        -- Since the stdlib has a notion of "malloc",
-//           and the plan is to also link with libc (so, also actual malloc),
-//           there needs to be either be some notion of type inference (for
-//           pointers), or the user is expected adhere to proper use (as is
-//           explicitly mentioned in reference material).
-//
-//        -- There -is- a way to know whether a "pointer" is being returned
-//           from a function:
-//           return ( value ) -> value can be somewhat interrogated.
-//
-//           If it's:
-//            - ASTStringConst it's a pointer to a static string value.
-//
-//            - ASTVariableExpr and ASTVariable is known to be a pointer
-//
-//              (This will be a segfault if ASTVariable points to a local stack
-//              frame).
-//
-//            - ASTUnaryOp and the Unary op is &
-//              (This will most likely always be a segfault);
-//           Then it is a pointer.
-//
-//    ---> *** This should probably just be kept track of during parsing/codegen
-//         *** (most likely codegen)
-//             (i.e. follow the NamedValues -> when it gets cleared/stack
-//              pushed, do the same for an AutoPtrs table)
-//         *** Keep an additional dynamic table like the one for AutoVars
-//         *** As well as one for ExternVars.
-//
-// This is also a load, but has to getElementPtr due to it possibly having
-// an offset.
-//
-// => figure out how exactly this should happen/whether it should be
-// differentiated from regular unary op.
-//
-// At least one of these two needs to be an identifier.
-// Since X[Y] = Y[X] per the language semantics, some amount of lookup in the
-// symbol table has to be done.
-//
-// Whichever is the pointer has to be the base pointer to
-// getElementPtr.
-//
-// -- Or, just interrogate the types
-//    make sure either m_lhs/rhs is the pointer
-//    If the other is a number, a new number with the offset can be codegen'd
-//    If it's not, inject ASTMul.
-//
-// -- I'm not sure whether to skip pointer arithmetic if
-//    one operand is ASTNumber(0) just yet.
-//    --LLVM might detect that and prune it from the optimization pass.
+// NOTE TO SELF: remember to retain tables during codegen.
+// Some level of type interrogation can be done over m_lhs, m_rhs
+// --i.e. find which of the two is an array identifier.
+// -- 1[a] = a[1]
+// -- 1[8][a] is *((1 + 8) + a) which is a semantic error.
+// -- a[1][8] is *((a + 1) + 8) which is defined.
+// -- double-check the ast to make sure this is true.
+// -- ONE of these has to be treated as the absolute pointer.
+// -- An identifier can be looked up.
+// -- A word-dereference is also a likely absolute ptr.
+// -- If it's ambiguous, pick the lhs.
 //
 class ASTWordDeref : public ASTExpr {
   std::unique_ptr<ASTExpr> m_lhs, m_rhs;
 
 public:
   ASTWordDeref(std::unique_ptr<ASTExpr> lhs, std::unique_ptr<ASTExpr> rhs)
-      : ASTExpr{ASTType::ASTWordDeref}, m_lhs{std::move(lhs)}, m_rhs{std::move(
-                                                                   rhs)} {}
+      : ASTExpr{ASTType::ASTWordDeref}, m_lhs{std::move(lhs)},
+        m_rhs{std::move(rhs)} {}
   LLVMValue *codegen() override;
 };
 
@@ -482,46 +454,23 @@ public:
 // -> and this needs to load hidden information about the number of arguments
 //    passed into the function (+ a base pointer).
 class ASTFnCall : public ASTExpr {
-  std::string m_name;
-  // At codegen time, inject the first two arguments as:
-  // arg1 -> m_args.len();  ** call this .Nargs()
-  // arg2 -> the llvm::Argument* of the first of m_args. ** call this .Arg
-  // NOTE: the function declaration must also have the same first two arguments
-  //       in the codegen.
+  std::unique_ptr<ASTExpr> m_lvalue;
+  // NOTE: at codetime, m_args gets desugared into
+  // argc/argv-like semantics to handle arbitrary amounts of arguments to a
+  // function.
   //
-  // NOTE TWICE: at the moment the idea for libc linking is to enforce an
-  //             external syntactical convention e.g. c_printf c_malloc, etc.
-  //             or: ffi_printf ffi_malloc, etc.
-  //             ->further noodling is required -- (i.e. expect to have to
-  //             change).
-  //             -> I think since all ffi is easiest to do through libc,
-  //                a c_prefix is easiest.
-  //
-  //             ** I think at this time that's the easiest way to recognize and
-  //             deal with foreign functions.
-  //             ** On a foreign function -> don't inject .Nargs and .Arg()
-  //
-  // NOTE THRICE: Mangle .Arg(n) during lexing to be .Arg[n] (or just return an
-  //              ASTWordDeref)
+  // It's easiest to just treat every function as (?)
+  // and not enforce a particular maximum potential arity for
+  // functions(). The working mechanism idea is the same regardless.
   std::vector<std::unique_ptr<ASTExpr>> m_args;
-  bool m_ffi = false;
 
 public:
-  ASTFnCall(const std::string &name, std::vector<std::unique_ptr<ASTExpr>> args)
-      : ASTExpr{ASTType::ASTFnCall}, m_name{name}, m_args{std::move(args)} {
+  ASTFnCall(std::unique_ptr<ASTExpr> lvalue,
+            std::vector<std::unique_ptr<ASTExpr>> args)
+      : ASTExpr{ASTType::ASTFnCall}, m_lvalue{std::move(lvalue)},
+        m_args{std::move(args)} {}
 
-    if (m_name.size() < FFI_PREFIX_LEN) {
-      return;
-    }
-    // NOTE: if moving to C++ 20, this can call std::starts_with()
-    // (But this is probably how starts_with() is implemented in the stdlib
-    // anyway,
-    //   so this is fine--at most it's going to be a single 4-byte comparison)
-    m_ffi = m_name.rfind(FFI_PREFIX, 0) == 0;
-  }
   LLVMValue *codegen() override;
-  auto name() const & -> const std::string & { return m_name; }
-  auto is_ffi() const & -> const bool & { return m_ffi; }
   void add_arg(std::unique_ptr<ASTExpr> arg) {
     m_args.push_back(std::move(arg));
   }
@@ -538,12 +487,12 @@ public:
 };
 
 class ASTByte : public ASTExpr {
-  int8_t m_byte;
+  uint8_t m_byte;
 
 public:
-  ASTByte(int8_t byte) : ASTExpr{ASTType::ASTByte}, m_byte{byte} {}
+  ASTByte(uint8_t byte) : ASTExpr{ASTType::ASTByte}, m_byte{byte} {}
   LLVMValue *codegen() override;
-  auto value() const & -> const int8_t & { return m_byte; }
+  auto value() const & -> const uint8_t & { return m_byte; }
 };
 
 // TODO: look into how to use llvm's builder api to implement a data section
@@ -560,6 +509,8 @@ class ASTStringConst : public ASTExpr {
 public:
   ASTStringConst(const std::string &val)
       : ASTExpr{ASTType::ASTStringConst}, m_value{val} {}
+  explicit ASTStringConst(const std::string val)
+      : ASTExpr{ASTType::ASTStringConst}, m_value{std::move(val)} {}
   LLVMValue *codegen() override;
   auto value() const & -> const std::string & { return m_value; }
 };
@@ -577,12 +528,24 @@ public:
   LLVMValue *codegen() override;
 };
 
+class ASTTernary : public ASTExpr {
+  std::unique_ptr<ASTExpr> m_test, m_then, m_else;
+
+public:
+  ASTTernary(std::unique_ptr<ASTExpr> test_expr,
+             std::unique_ptr<ASTExpr> then_expr,
+             std::unique_ptr<ASTExpr> else_expr)
+      : ASTExpr{ASTType::ASTTernary}, m_test{std::move(test_expr)},
+        m_then{std::move(then_expr)}, m_else{std::move(else_expr)} {}
+  LLVMValue *codegen() override;
+};
+
 // STATEMENTS (var declarations, control flow, etc).
 
 // NOTE: the semantics of Auto/Extern is such that they are expected to exist
 // at the top of a function declaration, and -only- there.
-// This is -technically- out of pure limitation, and no longer a genuine problem
-// that the language semantics need to solve.
+// This is -technically- out of pure limitation, and no longer a genuine
+// problem that the language semantics need to solve.
 //   - TODO: figure out whether this -should- be enforced to be as faithful as
 //     possible, or whether to adopt -some- modern sensibilities
 //   - If it is decided to expose a toggle for historical/modern,
@@ -609,52 +572,32 @@ public:
   }
 };
 
+// The semantics of this in this implementation are going to be a little
+// murky. Extern was for externalizing global-scope identifiers in a single
+// program. I assume the manifests/include macros were how code could
+// be repurposed instead of the whole modern "relocatable, linkable code"
+// thing.
+//
+// Since this implementation is using cc to link,
+// the plan is to instead extend this to allow linking code together.
+//
+// Any global identifier visible within the module has to exist before
+// an extern can refer to it per the original specification.
+//
+// Anything which does not exist within the global scope local to the
+// program being compiled can, most likely, be assumed to be a function
+// --and will be compiled as such.
+//
+// Any extern used before its declaration will therefore result in a linking
+// error.
 class ASTExtern : public ASTStatement {
-  // These are also going to be parsed as
-  // ASTScalarVariable.
-  //
-  // ** Extern was -originally- used for accessing global scope data.
-  //
-  // Relocatable (and linkable) object code didn't really... exist at the time,
-  // to my knowledge, anyway.
-  //
-  // What I figure was probably done, was a full re-compilation of the program
-  // imported by manifests (macros), where everything eventually just got
-  // processed and spit out into a single binary.
-  //
-  // That's less fun, and it should be possible to link the code together
-  // with a little care:
-  //
-  // -- I'm not 100% sure of what to do just yet, but this codegen
-  //    might get a little tricky.
-  //
-  // -- C-ffi is expected to be prefixed with c_fname,
-  //    but I'm not sure whether function type information needs to be known
-  //    or compiled into llvm.
-  //
-  // -- It's probably smartest to track this during parsing,
-  //    recognize when it's a function call, and update the extern metadata
-  //
-  //  -> This can then be queried at codegen time to make the appropriate
-  //  decision
-  //
-  // -- Eh functions only have a single datatype (size_t)
-  //    so this will be easier to resolve.
-  //
-  // -- C functions, I -think- the signature can actually be retrieved
-  //    with llvm::TargetLibraryInfo -> getLibFunc(str)...
-  //    should return the information required for codegen.
-  // ** TODO: research this.
-  //
-  std::vector<std::unique_ptr<ASTStatement>> m_names;
+
+  std::vector<std::string> m_names;
 
 public:
-  ASTExtern(std::vector<std::unique_ptr<ASTStatement>> names)
+  ASTExtern(std::vector<std::string> names)
       : ASTStatement{ASTType::ASTExtern}, m_names{std::move(names)} {}
   LLVMValue *codegen() override;
-  void add_externvar(std::unique_ptr<ASTStatement> var) {
-    m_names.push_back(std::move(var));
-  }
 };
 
 // This is for variable initialization -> i.e. alloca
@@ -665,6 +608,8 @@ class ASTScalarVariable : public ASTStatement {
 public:
   ASTScalarVariable(const std::string &name)
       : ASTStatement{ASTType::ASTScalarVariable}, m_name{name} {}
+  explicit ASTScalarVariable(const std::string name)
+      : ASTStatement{ASTType::ASTScalarVariable}, m_name{std::move(name)} {}
   LLVMValue *codegen() override;
 
   auto name() const & -> const std::string & { return m_name; }
@@ -682,6 +627,10 @@ class ASTArrayVariable : public ASTStatement {
 public:
   ASTArrayVariable(const std::string &name, size_t size)
       : ASTStatement{ASTType::ASTArrayVariable}, m_name{name}, m_size{size} {}
+
+  explicit ASTArrayVariable(const std::string name, size_t size)
+      : ASTStatement{ASTType::ASTArrayVariable}, m_name{std::move(name)},
+        m_size{size} {}
   LLVMValue *codegen() override;
   auto name() const & -> const std::string & { return m_name; }
   auto size() const & -> const size_t & { return m_size; }
@@ -694,6 +643,10 @@ class ASTStringVariable : public ASTStatement {
 public:
   ASTStringVariable(const std::string &name, size_t size)
       : ASTStatement{ASTType::ASTStringVariable}, m_name{name}, m_size{size} {}
+
+  explicit ASTStringVariable(const std::string name, size_t size)
+      : ASTStatement{ASTType::ASTStringVariable}, m_name{std::move(name)},
+        m_size{size} {}
   LLVMValue *codegen() override;
   auto name() const & -> const std::string & { return m_name; }
   auto size() const & -> const size_t & { return m_size; }
@@ -706,15 +659,22 @@ class ASTGoto : public ASTStatement {
 public:
   ASTGoto(const std::string &label)
       : ASTStatement{ASTType::ASTGoto}, m_label{label} {}
+  explicit ASTGoto(const std::string label)
+      : ASTStatement{ASTType::ASTGoto}, m_label{std::move(label)} {}
   LLVMValue *codegen() override;
   auto label() const & -> const std::string & { return m_label; }
 };
 class ASTLabel : public ASTStatement {
   std::string m_name;
-  // Codegen should create an insertion point.
+  std::unique_ptr<ASTStatement> m_block;
+
 public:
-  ASTLabel(const std::string &name)
-      : ASTStatement{ASTType::ASTLabel}, m_name{name} {}
+  ASTLabel(const std::string &name, std::unique_ptr<ASTStatement> block)
+      : ASTStatement{ASTType::ASTLabel}, m_name{name},
+        m_block{std::move(block)} {}
+  explicit ASTLabel(const std::string name, std::unique_ptr<ASTStatement> block)
+      : ASTStatement{ASTType::ASTLabel}, m_name{std::move(name)},
+        m_block{std::move(block)} {}
   LLVMValue *codegen() override;
   auto name() const & -> const std::string & { return m_name; }
 };
@@ -814,11 +774,13 @@ public:
 // std::vector<std::unique_ptr<ASTExpr>> m_cases;
 // A Select case should probably be its own node.
 
-// Llvm has a SwitchInst::addCase( OnVal, BasicBlock ) for constant expressions
+// Llvm has a SwitchInst::addCase( OnVal, BasicBlock ) for constant
+// expressions
 // -> look at this further for ideas for how this should be handled.
 // -> Eh has very specific semantics about its Select statements/ranges.
-//  -> It may be easier to instead treat it completely like syntax sugar for an
-//  if-else block, since the semantics of select statements are quite specific.
+//  -> It may be easier to instead treat it completely like syntax sugar for
+//  an if-else block, since the semantics of select statements are quite
+//  specific.
 //
 //
 //  I think this should probably lower into an if-else block over ranges.
@@ -851,8 +813,8 @@ public:
 };
 
 // The relational ops can probably just be tokens -> switch accordingly.
-// --> again, consider desugaring to an if-else block, because select semantics
-// don't really jive with a jump table.
+// --> again, consider desugaring to an if-else block, because select
+// semantics don't really jive with a jump table.
 class ASTWordCase : public ASTStatement {
 
   std::vector<std::pair<std::unique_ptr<ASTExpr>, std::unique_ptr<ASTExpr>>>
@@ -936,19 +898,17 @@ public:
   // Further cases can be added for fallthrough cases.
   ASTStringCase(std::unique_ptr<ASTExpr> cmp,
                 std::unique_ptr<ASTStatement> block)
-      : ASTStatement{ASTType::ASTStringCase}, m_cmps{1}, m_block{
-                                                             std::move(block)} {
-    m_cmps.push_back(std::move(cmp));
-  }
+      : ASTStatement{ASTType::ASTStringCase}, m_cmps{std::move(cmp)},
+        m_block{std::move(block)} {}
 
   // This consumes an ASTDefault and takes its statement block
   explicit ASTStringCase(ASTDefaultCase d_case)
       : ASTStatement{ASTType::ASTStringCase}, m_cmps{},
         m_block{std::move(d_case.consume_block())}, m_holds_default{true} {}
 
-  // This constructor takes in a vector of case-statement comparisons as well as
-  // their shared block. I think, based on how the parsing algorithm goes, that
-  // this constructor should be avoided and might go unused.
+  // This constructor takes in a vector of case-statement comparisons as well
+  // as their shared block. I think, based on how the parsing algorithm goes,
+  // that this constructor should be avoided and might go unused.
   //
   // However; it might be a good way to create test cases, so for now it will
   // remain.
@@ -1005,11 +965,30 @@ class ASTStatementList : public ASTStatement {
   std::vector<std::unique_ptr<ASTStatement>> m_statements;
 
 public:
+  ASTStatementList()
+      : ASTStatement{ASTType::ASTStatementList}, m_statements{} {}
   ASTStatementList(std::vector<std::unique_ptr<ASTStatement>> statements)
-      : ASTStatement{ASTType::ASTStatementList}, m_statements{
-                                                     std::move(statements)} {}
+      : ASTStatement{ASTType::ASTStatementList},
+        m_statements{std::move(statements)} {}
   LLVMValue *codegen() override;
   void add_statement(std::unique_ptr<ASTStatement> statement) {
     m_statements.push_back(std::move(statement));
   }
+};
+
+class ASTNop : public ASTStatement {
+public:
+  ASTNop() : ASTStatement{ASTType::ASTNop} {}
+  LLVMValue *codegen() override;
+};
+
+// This -may- get removed if it can be.
+class ASTExpressionStatement : public ASTStatement {
+  std::unique_ptr<ASTExpr> m_expr;
+
+public:
+  ASTExpressionStatement(std::unique_ptr<ASTExpr> expr)
+      : ASTStatement{ASTType::ASTExpressionStatement}, m_expr{std::move(expr)} {
+  }
+  LLVMValue *codegen() override;
 };

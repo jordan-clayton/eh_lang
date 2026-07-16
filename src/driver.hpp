@@ -36,7 +36,7 @@ class ParserDriver {
   bool m_trace_parsing = false;
   bool m_trace_scanning = false;
   fs::path m_file_path;
-  std::unique_ptr<ASTStatement> m_ast = nullptr;
+  std::unique_ptr<ASTStatementList> m_ast = nullptr;
   std::optional<int> m_scanner_res = std::nullopt;
   std::optional<int> m_parse_res = std::nullopt;
   // TODO: once fully swapped over to the C++ api, uncomment this line
@@ -67,8 +67,15 @@ public:
     assert(infiles.size() > idx && "Bad file index passed into parser.");
   }
 
-  void accept_ast_root(std::unique_ptr<ASTStatement> root) {
+  void accept_ast_root(std::unique_ptr<ASTStatementList> root) {
     m_ast = std::move(root);
+  }
+
+  void add_module(std::unique_ptr<ASTStatement> mod) {
+    if (!m_ast) {
+      m_ast = std::make_unique<ASTStatementList>(ASTStatementList({}));
+    }
+    m_ast->add_statement(std::move(mod));
   }
 
   // This function is to kickstart the parsing process

@@ -19,9 +19,16 @@
 
    SEE: https://docs.jade.fyi/gnu/flex.html#Comments-in-the-Input
    (Also, thanks Jade, you're rad!).
+    
+    TODO: introduce actual name-mangling of Eh functions.
+    C stdlib functions should retain their c_prefix (since I don't want to tag).
+    Mangle .Args(n) to .Args[n] and .Nargs() to .Nargs
+    --It'll make implementing the function call conventions
+      -much- more easy.
 
-   - NOTE TO SELF: -- there is a getchar()/putchar() function mentioned in the
-    specification -> these will need to be mangled.
+    Putchar and getchar can still call libc;
+    they just need a wrapper Eh function -- which is the easiest way to
+    send libc functions as callable function pointers to any Eh code.
 
 */
 %{
