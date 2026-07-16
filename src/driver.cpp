@@ -1,6 +1,5 @@
 #include "driver.hpp"
-// If it can at-all be avoided to avoid the lexer, this should.
-// If not, then, well, womp. Bison/Flex is circular-dependency mecca.
+#include "location.hh"
 #include "parser.hpp"
 
 #define FILE_ERROR -128
@@ -22,14 +21,15 @@ bool ParserDriver::parse() {
     return false;
   }
 
-  m_location.initialize(m_file_path);
-  yy::parser parser(m_lexer, m_location, *this);
+  auto fp = m_file_path.string();
+  m_location.initialize(&fp);
+  yy::Parser parser(m_lexer, m_location, *this);
   // NOTE: this stub code -will not work- until the lexing and parsing
   // has been fully swapped over to the C++ api.
   parser.set_debug_level(m_trace_parsing);
   // Upon successfully parsing, the AST will exist within
   // this class instance.
-  m_result_code = parser.parse();
+  m_parse_res = parser.parse();
   scan_end();
   return m_parse_res == 0 && m_scanner_res == 0;
 }

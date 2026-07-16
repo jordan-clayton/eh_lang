@@ -59,7 +59,7 @@
      and this will make it such that it's easier to
      control the AST generation in parser.y
   */
-  #define YY_DECL yy::Parser::symbol_type yylex(void* scanner, yy::location& loc, class ParserDriver& driver)
+  #define YY_DECL yy::Parser::symbol_type yylex(yyscan_t yyscanner, yy::location& loc, class ParserDriver& driver)
   
     /* Per this lovely example: 
      https://github.com/sunxfancy/flex-bison-examples/blob/master/elite2/lexer.l
@@ -67,8 +67,8 @@
      to avoid getting gnarly c/c++ weirdness.
      (Plus, less refactoring (yay).
     */
-  #define YY_USER_ACTION loc.columns(yyleng)
-  #define yyterminate() return Parser::make_END(loc)
+  #define YY_USER_ACTION loc.columns(yyleng);
+  #define yyterminate() return Parser::make_YYEOF(loc)
   #define IDENTIFIER_LIMIT 32
 
   using namespace yy;
@@ -87,28 +87,10 @@
    */
   typedef yy::Parser::token_type token_type;
 
-  #define TOKEN(T) Parser::symbol_type(T, loc)
-  #define DATA_TOKEN(T, D) Parser::make_T(D, loc)
+  #define TOKEN(T) Parser::symbol_type( token::T, loc )
+  #define DATA_TOKEN(T, D) Parser::make_##T(D, loc)
   /* Any further forward decls should go in this block here.*/
   std::string replace_escape_chars(const std::string& in_str);
-  
-  /* I expect there to be a small amount of overlap with libc functions.
-     Since this language was invented in 1976, I -assume- there 
-     are -very few- symbols that overlap.
-     -- such that it should be sufficient to maintain a record,
-        check for them during lexing,
-        and mangle the name to c_fnname, e.g. c_getchar().
-     
-     -- it may also be such that the Eh function symbols that overlap
-        have an interface mismatch with how things are done in libc.
-
-     -- This will get updated with smarter mangling once I can locate
-        some more information; then these functions can be replaced with
-        their Eh equivalents.
-
-     TODO: perform name mangling for getchar();
-  */
-
 %}
 
  /* These generate the init/destroy functions for instanced 
@@ -149,7 +131,7 @@ ALPHA_CHARACTER ([\._]|{LETTER})
   /* Rules Section: regexpr rules start at the first column of a new line*/
 
 "\\".*\n {
-        /*Single line Comments are indicated by the '\' character.
+        /* Single line Comments are indicated by the '\' character.
           I'm not sure yet whether flex will freak out with 
           \n and other modern escaped characters--the might
           just work out of the box?
@@ -164,7 +146,8 @@ ALPHA_CHARACTER ([\._]|{LETTER})
                to the compiler context -> and this shall, at some point,
                be exposed to the lexer/parser combo.
 
-        */  }
+        */  
+        }
 
 \'[^\']\' {
   /* For now, this will "validate" that an "invalid" (modern)

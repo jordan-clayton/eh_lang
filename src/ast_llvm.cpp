@@ -1,7 +1,6 @@
 // TODO: rest of LLVM includes.
-#include <llvm/IR/Value.h>
-
 #include "ast.hpp"
+#include <llvm/IR/Value.h>
 // Token definitions for Binop/Unop are already included in ast.hpp
 // --they're in ops.hpp
 

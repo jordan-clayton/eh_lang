@@ -43,9 +43,7 @@
       */
   #include "driver.hpp"
 
-  using Token = yy::Parser::token_kind_type;
-
-%}
+}
 
 %code 
 {
@@ -54,6 +52,11 @@
   bool valid_word_case_list(const std::vector<std::unique_ptr<ASTStatement>>& cases);
   
 }
+
+/* TODO: Find wherever std::move(..) is used to construct a vector.
+   It's implicitly copying so the vector needs to be initialized first, 
+   and then just push to it.
+   */
 
 /* NOTE: I think it -should- be possible to handle the manifests (macros)
    as part of the grammar parsing--as far as I know, it's possible to
@@ -632,7 +635,9 @@ auto_statement: AUTO auto_defns_list {
 
 auto_defns_list: auto_var { std::cout << "Parsed auto var!" << std::endl;
                 /* Start up a new vector of ASTStatement (var decls) */
-                  $$ = {std::move($1)};
+                  std::vector<std::unique_ptr<ASTStatement>>auto_var{1};
+                  auto_var.push_back($1);
+                  $$ = std::move(auto_var);
                }
                | auto_defns_list COMMA auto_var {
                  $1.push_back(std::move($3));
@@ -993,6 +998,9 @@ word_case_list : word_case {
 
 
 word_case: word_comp COLON statement { 
+              /* TODO: this is calling vector's copy-constructor for some reason.
+                Vectors need to be instantiated and then push the unique ptr.
+              */
               auto cmp = std::vector<std::pair<std::unique_ptr<ASTExpr>, std::unique_ptr<ASTExpr>>>{std::move($1)};
               auto w_case = ASTWordCase(std::move(cmp), std::move($3));
               $$ = std::make_unique<ASTStatement>(std::move(w_case));

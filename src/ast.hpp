@@ -511,6 +511,9 @@ public:
       : ASTExpr{ASTType::ASTStringConst}, m_value{val} {}
   explicit ASTStringConst(const std::string val)
       : ASTExpr{ASTType::ASTStringConst}, m_value{std::move(val)} {}
+
+  explicit ASTStringConst(const std::string &&val)
+      : ASTExpr{ASTType::ASTStringConst}, m_value{std::move(val)} {}
   LLVMValue *codegen() override;
   auto value() const & -> const std::string & { return m_value; }
 };
@@ -898,8 +901,10 @@ public:
   // Further cases can be added for fallthrough cases.
   ASTStringCase(std::unique_ptr<ASTExpr> cmp,
                 std::unique_ptr<ASTStatement> block)
-      : ASTStatement{ASTType::ASTStringCase}, m_cmps{std::move(cmp)},
-        m_block{std::move(block)} {}
+      : ASTStatement{ASTType::ASTStringCase}, m_cmps{1},
+        m_block{std::move(block)} {
+    m_cmps.push_back(std::move(cmp));
+  }
 
   // This consumes an ASTDefault and takes its statement block
   explicit ASTStringCase(ASTDefaultCase d_case)

@@ -1,6 +1,6 @@
 #include "ast.hpp"
 #include "compiler_context.hpp"
-#include "parser.hpp"
+#include "location.hh"
 #include <cassert>
 #include <filesystem>
 #include <memory>
@@ -8,6 +8,11 @@
 #pragma once
 
 namespace fs = std::filesystem;
+// Forward-declare the generated bison/flex classes to avoid circular imports.
+namespace yy {
+class Parser;
+} // namespace yy
+
 // Reference:
 // https://www.gnu.org/software/bison/manual/bison.html#A-Complete-C_002b_002b-Example
 
@@ -33,14 +38,12 @@ class ParserDriver {
   //     exposed--this is undecided.
   //    -(There are plans to make this compiler multithreaded,
   //      which complicates a tracing).
-  bool m_trace_parsing = false;
-  bool m_trace_scanning = false;
   fs::path m_file_path;
+  bool m_trace_scanning = false;
+  bool m_trace_parsing = false;
   std::unique_ptr<ASTStatementList> m_ast = nullptr;
   std::optional<int> m_scanner_res = std::nullopt;
   std::optional<int> m_parse_res = std::nullopt;
-  // TODO: once fully swapped over to the C++ api, uncomment this line
-  // and write a getter.
   yy::location m_location;
   // It's easier to just use the c flex api with a C++ bison parser
   // apparently.
@@ -55,7 +58,7 @@ public:
   ParserDriver(const fs::path file_path, const bool &trace_scanning,
                const bool &trace_parsing)
       : m_file_path{file_path}, m_trace_scanning{trace_scanning},
-        m_trace_parsing{trace_parsing} {}
+        m_trace_parsing{trace_parsing}, m_location{} {}
 
   // This constructor may not survive.
   // The CompilerContext is a useful abstraction,
@@ -65,15 +68,17 @@ public:
   explicit ParserDriver(CompilerContext const &ctx, size_t idx) {
     auto infiles = ctx.input_files();
     assert(infiles.size() > idx && "Bad file index passed into parser.");
+    m_file_path = infiles[idx];
   }
 
   void accept_ast_root(std::unique_ptr<ASTStatementList> root) {
     m_ast = std::move(root);
+    // TODO: tracing/scanning flags.
   }
 
   void add_module(std::unique_ptr<ASTStatement> mod) {
     if (!m_ast) {
-      m_ast = std::make_unique<ASTStatementList>(ASTStatementList({}));
+      m_ast = std::make_unique<ASTStatementList>(ASTStatementList());
     }
     m_ast->add_statement(std::move(mod));
   }

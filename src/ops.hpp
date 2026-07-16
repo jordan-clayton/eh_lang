@@ -1,3 +1,4 @@
+#pragma once
 enum class Binop {
   // These should have the same names as the
   // tokens (Uppercase) in the grammar, in (r)value productions.
