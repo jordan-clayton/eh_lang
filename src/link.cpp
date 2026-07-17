@@ -90,7 +90,7 @@ extern char **environ;
 // subprocess via C++, but I'm not sure. It's been a while since I've done any
 // direct interfacing with POSIX stuff in C--I'm too spoiled by Rust :(
 int link_program(CompilerContext const &ctx,
-                 std::vector<fs::path> &object_files) {
+                 const std::vector<fs::path> &object_files) {
   std::vector<char *> argv;
   // cc + -o + filename + nullptr (at the end) + object files.
   argv.reserve(4 + object_files.size());

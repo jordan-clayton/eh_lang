@@ -392,7 +392,7 @@ initial_string : {/* NULL -- equivalent to the empty string, both will be treate
                | string_constant { $$ = std::move($1);}
                ;
 
-initial_list : { /* NULL */ $$ = std::vector<std::unique_ptr<ASTExpr>>{};}
+initial_list : { /* NULL -> this will propagate the bison-constructed empty vector. */}
              | list { 
               /* This propagates the list up to the global array.
                  Since this language doesn't distinguish between types,
@@ -404,12 +404,10 @@ initial_list : { /* NULL */ $$ = std::vector<std::unique_ptr<ASTExpr>>{};}
              ;
 
  /* The original grammar is ambiguously both left and right
-   recursive when it comes to list declarations with the production . */
+   recursive when it comes to list declarations with the production.
+   (This implementation is factored left-recursive) */
 list : list_element { 
-      /* Propagate this up.*/
-      std::vector<std::unique_ptr<ASTExpr>>vec{1};
-      vec.push_back(std::move($1));
-     $$ = std::move(vec);
+       $$.push_back(std::move($1));
      }
      | list COMMA list_element {
         /* Move the list element into the growing list
@@ -462,9 +460,8 @@ function : identifier LMOE param_list RMOE statement {
         }
         ;
 
-param_list : {  /* Null*/
+param_list : {  /* Null -> this returns an empty vector (bison constructed). */
             std::cout << "This function has no arguments" << std::endl;
-            $$ = std::vector<std::string>{};
            }
         | QUERY {
         /* I am not completely confident that this is the proper semantics
@@ -506,9 +503,7 @@ param_list : {  /* Null*/
         - 
        */
 formal_param_list : identifier {
-                  std::vector<std::string> vec{1};
-                  vec.push_back(std::move($1));
-                  $$ = std::move(vec);
+                  $$.push_back(std::move($1));
                   }
                | formal_param_list identifier {
                  $1.push_back(std::move($2));
@@ -634,18 +629,15 @@ decl_statement: auto_statement {
               }
               ;
 
-auto_statement: AUTO auto_defns_list {
+auto_statement : AUTO auto_defns_list {
                 std::cout << "Parsed an autovar declaration!" << std::endl;
                 auto autodecl = ASTAuto(std::move($2));
                 $$ = std::make_unique<ASTAuto>(std::move(autodecl));
               }
               ;
 
-auto_defns_list: auto_var { std::cout << "Parsed auto var!" << std::endl;
-                /* Start up a new vector of ASTStatement (var decls) */
-                  std::vector<std::unique_ptr<ASTStatement>>auto_var{1};
-                  auto_var.push_back(std::move($1));
-                  $$ = std::move(auto_var);
+auto_defns_list : auto_var { std::cout << "Parsed auto var!" << std::endl;
+                  $$.push_back(std::move($1));
                }
                | auto_defns_list COMMA auto_var {
                  assert($3 && "A null autovar shouldn't be added to auto_defns list");
@@ -701,8 +693,7 @@ extern_statement : EXTRN extern_list {
                  ;
 
 extern_list : identifier {std::cout << "Parsed extern var!" << std::endl;
-              /* Start a new list of names */
-              $$ = {std::move($1)}; 
+              $$.push_back(std::move($1)); 
             }
             | extern_list COMMA identifier {
               $1.push_back(std::move($3));
@@ -831,25 +822,22 @@ asm_template: string_constant{ std::cout << "Parsed asm template!" << std::endl;
             }
             ;
 
-output_operands: {$$ = std::vector<std::unique_ptr<ASTExpr>>{};}
+output_operands : { /* Null -> empty vector gets returned. */}
                | twit_ops {std::cout << "Parsed output operands!" << std::endl;
                   $$ = std::move($1);
                }
                ;
 
-input_operands: {$$ = std::vector<std::unique_ptr<ASTExpr>>{};}
+input_operands : { /* Null -> empty vector gets returned. */}
               | twit_ops{ std::cout << "Parsed input operands!" << std::endl;
                   $$ = std::move($1);
               }
               ;
 
 twit_ops : twit_op {
-           std::vector<std::unique_ptr<ASTExpr>> ops{1};
-           ops.push_back(std::move($1));
-           $$ = std::move(ops);
+           $$.push_back(std::move($1));
          }
        | twit_ops COMMA twit_op {
-         /* This has to build the vector of ASTTwitOp */
          $1.push_back(std::move($3));
          $$ = std::move($1);
        }
@@ -869,19 +857,16 @@ twit_op : string_constant LMOE identifier RMOE {
        }
        ;
 
-clobbered_registers: {$$ = std::vector<std::unique_ptr<ASTExpr>>{};}
+clobbered_registers: {/* Null -> bison returns empty vector. */}
                    | clob_regs { std::cout << "Parsed clobbered registers!" << std::endl;
                                  $$ = std::move($1);}
                    ;
 
 
 clob_regs: clob_reg {
-         std::vector<std::unique_ptr<ASTExpr>> vec{1};
-         vec.push_back(std::move($1));
-         $$ = std::move(vec);
+           $$.push_back(std::move($1));
          }
          | clob_regs COMMA clob_reg {
-           /* This has to build the vector of clobbered registers */
            $1.push_back(std::move($3));
            $$ = std::move($1);
          }
@@ -930,10 +915,8 @@ string_select_statement: SELECT LCURLY value RCURLY LCURLY string_case_list RCUR
                        }
                        ;
 
-string_case_list: string_case { 
-                    std::vector<std::unique_ptr<ASTStatement>> vec{1};
-                    vec.push_back(std::move($1));
-                    $$= std::move(vec);
+string_case_list : string_case { 
+                    $$.push_back(std::move($1));
                 }
                 | string_case_list string_case { 
                     /* This has to build the vector of cases. */
@@ -1015,9 +998,7 @@ word_select_statement: SELECT LMOE value RMOE LCURLY word_case_list RCURLY {
                      ;
 
 word_case_list : word_case { 
-                   std::vector<std::unique_ptr<ASTStatement>> cases{1};
-                   cases.push_back(std::move($1));
-                   $$ = std::move(cases);
+                   $$.push_back(std::move($1));
                }
                | word_case_list word_case { 
                  $1.push_back(std::move($2));
@@ -1667,9 +1648,7 @@ unary_op: AMP { $$ = Unop::Addr;}
         | BITNOT {$$ = Unop::Bitnot;}
         ;
 
-arg_list: { /* Null -> empty vec */
-          $$ = std::vector<std::unique_ptr<ASTExpr>>{};
-        }
+arg_list : { /* Null -> empty vec */ }
         | fn_args { /* 
             This has to return std::unique_ptr to std::vec of std::unique_ptr<ASTExpr>
         */
@@ -1679,11 +1658,8 @@ arg_list: { /* Null -> empty vec */
         ;
 
 
-fn_args: value { 
-       /* Construct a vector here for the single arg.*/ 
-        std::vector<std::unique_ptr<ASTExpr>> args{};
-        args.push_back(std::move($1));
-        $$ = std::move(args);
+fn_args : value { 
+        $$.push_back(std::move($1));
        }
        | fn_args COMMA value { 
        /*  Add to the args list and push up.

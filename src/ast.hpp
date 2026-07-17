@@ -174,6 +174,7 @@ class ASTFnDefn : public ASTStatement {
   // can be linked with C -> which means this can then do ffi with
   // other languages (albeit it'll be very difficult).
   //
+  //
   // I think it suffices to just mention: when exposing eh code to be called in
   // c, - you must respect c's calling conventions and send the exact number of
   // args -
@@ -872,7 +873,7 @@ class ASTWordCase : public ASTStatement {
 
 public:
   ASTWordCase(std::unique_ptr<ASTExpr> min, std::unique_ptr<ASTExpr> max)
-      : ASTStatement{ASTType::ASTWordCase}, m_cmps{1}, m_holds_default{false} {
+      : ASTStatement{ASTType::ASTWordCase}, m_cmps{}, m_holds_default{false} {
     m_cmps.emplace_back(std::move(min), std::move(max));
   }
   LLVMValue *codegen() override;
@@ -948,7 +949,7 @@ public:
   // Further cases can be added for fallthrough cases.
   ASTStringCase(std::unique_ptr<ASTExpr> cmp,
                 std::unique_ptr<ASTStatement> block)
-      : ASTStatement{ASTType::ASTStringCase}, m_cmps{1},
+      : ASTStatement{ASTType::ASTStringCase}, m_cmps{},
         m_block{std::move(block)} {
     m_cmps.push_back(std::move(cmp));
   }
