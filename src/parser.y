@@ -49,7 +49,7 @@
 %code 
 {
   /* Define yylex: must have the same signature in lexer.l  */
-  yy::Parser::symbol_type yylex(void* lexer, yy::location& loc, ParserDriver& driver);
+  yy::Parser::symbol_type yylex(void *yyscanner, yy::location& loc, ParserDriver& driver);
   bool valid_word_case_list(const std::vector<std::unique_ptr<ASTStatement>>& cases);
   
 }
@@ -1717,7 +1717,7 @@ constant: string_constant {
 string_constant : STRING_CONST {
 
                   /* This returns ASTStringConst*/
-                  std::cout << "Parsed a string constant: " << $1 << " !" 
+                  std::cout << "Parsed a string constant: <" << $1 << "> !" 
                   << std::endl; 
 
                   auto sc = ASTStringConst(std::move($1));

@@ -46,7 +46,7 @@ $(SRC)/parser.hpp: $(SRC)/parser.cpp
 
 .PHONY: $(SRC)/lexer.cpp
 $(SRC)/lexer.cpp: $(SRC)/lexer.l $(SRC)/parser.hpp
-	lex -o $@ $^
+	flex --header-file=$(SRC)/lexer.h -o $@ $^
 
 .PHONY: parser
 parser: $(SRC)/parser.cpp $(SRC)/lexer.cpp

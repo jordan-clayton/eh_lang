@@ -55,7 +55,7 @@ class ParserDriver {
 
 public:
   ParserDriver() = delete;
-  ParserDriver(const fs::path file_path, const bool &trace_scanning,
+  ParserDriver(const fs::path &file_path, const bool &trace_scanning,
                const bool &trace_parsing)
       : m_file_path{file_path}, m_trace_scanning{trace_scanning},
         m_trace_parsing{trace_parsing}, m_location{} {}
@@ -101,6 +101,13 @@ public:
   // If not--this will need to be managed carefully.
   std::unique_ptr<ASTStatement> consume_ast() && { return std::move(m_ast); }
   std::unique_ptr<ASTStatement> consume_ast() & = delete;
+
+  auto scanner_error() const & -> const std::optional<int> {
+    return m_scanner_res;
+  }
+  auto parser_error() const & -> const std::optional<int> {
+    return m_parse_res;
+  }
 };
 
 // TODO: look at factoring the remaining driver code into driver objects

@@ -1,15 +1,9 @@
 #include "driver.hpp"
+#include "lexer.h"
 #include "location.hh"
 #include "parser.hpp"
 
 #define FILE_ERROR -128
-
-// Generated Flex types.
-extern FILE *yyin;
-extern int yy_flex_debug;
-extern int yylex_init(void *lexer);
-extern int yylex_destroy(void *lexer);
-extern void yyset_in(FILE *in, void *lexer);
 
 bool ParserDriver::parse() {
   // Open up the input file and set up the scanner.
@@ -17,7 +11,7 @@ bool ParserDriver::parse() {
   scan_begin();
   // If scanner initialization fails, then just
   // bail out early.
-  if (m_scanner_res) {
+  if (m_scanner_res && m_scanner_res != 0) {
     return false;
   }
 
@@ -35,8 +29,8 @@ bool ParserDriver::parse() {
 }
 
 void ParserDriver::scan_begin() {
-  yy_flex_debug = m_trace_scanning;
   yylex_init(&m_lexer);
+  yyset_debug(m_trace_scanning, m_lexer);
 
   auto file = std::fopen(m_file_path.c_str(), "r");
   if (!file) {
@@ -49,23 +43,22 @@ void ParserDriver::scan_begin() {
     return;
   }
 
-  yyset_in(file, &m_lexer);
+  yyset_in(file, m_lexer);
 }
 
 void ParserDriver::scan_end() {
-  m_scanner_res = yylex_destroy(m_lexer);
-
-  if (m_scanner_res) {
-    std::perror("Failed to deconstruct lexer.");
-  }
-
+  FILE *fp = yyget_in(m_lexer);
   // TODO: clobbering isn't ideal
   // --If this ends up being a genuine issue, consider a message queue.
-  m_scanner_res = std::fclose(yyin);
-  if (m_scanner_res) {
-
-    std::string err_str{"Failed to open file:"};
+  m_scanner_res = std::fclose(fp);
+  if (m_scanner_res != 0) {
+    std::string err_str{"Failed to close file:"};
     err_str += m_file_path.string() + "\n";
     std::perror(err_str.c_str());
+  }
+
+  m_scanner_res = yylex_destroy(m_lexer);
+  if (m_scanner_res && m_scanner_res != 0) {
+    std::perror("Failed to deconstruct lexer.");
   }
 }

@@ -39,13 +39,6 @@
   #include<algorithm>
   #include<cctype>
 
-    /* OKAY so, this is a cheap and dinky hack;
-        The proper solution is to include %code requires{ast.hpp}
-        in parser.y.
-        TODO: remove this once parser.y is rewritten with the
-        C++isms.
-       */
-  #include "ast.hpp"
   #include "parser.hpp"
    /* TODO: create a namespace for reserved_identifiers.
       to make it easier to remember why the heck this is here.
@@ -58,6 +51,9 @@
      From what I can find, generating the bridge can be a little unwieldy, 
      and this will make it such that it's easier to
      control the AST generation in parser.y
+
+     NOTE: ParserDriver doesn't need to be exposed to the lexer for any reason,
+     I don't think -> TODO: try removing it.
   */
   #define YY_DECL yy::Parser::symbol_type yylex(yyscan_t yyscanner, yy::location& loc, class ParserDriver& driver)
   
@@ -72,10 +68,7 @@
   #define IDENTIFIER_LIMIT 32
 
   using namespace yy;
-   /* TODO: try and figure out a clever way to re-expose these to AST.hpp 
-      the circular dependency might be unavoidable without extern though.
-   */
-  typedef yy::Parser::token token;
+  using token = yy::Parser::token;
    /* I believe these are for string-literal tokens?
       I might just remove.
 
@@ -85,7 +78,7 @@
       but use Parser::make_T(yytext, loc)
           or make_T(data, loc) for non-string types
    */
-  typedef yy::Parser::token_type token_type;
+  using token_type = yy::Parser::token_type;
 
   #define TOKEN(T) Parser::symbol_type( token::T, loc )
   #define DATA_TOKEN(T, D) Parser::make_##T(D, loc)
@@ -257,9 +250,14 @@ ALPHA_CHARACTER ([\._]|{LETTER})
                 swap (replace *t with \t and \ch.* with \\ch.*).
 
                 TODO: update this comment once escape characters are handled.
+                
+                NOTE: yytext -keeps- quotation marks as literals.
+                replace_escape_chars will drop the last quotation mark for free,
+                but it will not prune the first one, so the substr has to be from
+                yytext[1]
                 */
-
-                std::string string_const = replace_escape_chars(yytext);
+  
+                std::string string_const = replace_escape_chars(&yytext[1]);
                 
                 return DATA_TOKEN(STRING_CONST, string_const);
 

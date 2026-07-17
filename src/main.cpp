@@ -7,12 +7,6 @@
 #include <iostream>
 #include <vector>
 
-// NOTE: Since this results in a crash anyway, the OS will just clean everything
-// up It's not particularly necessary to call cleanup.
-#define CLEANUP_TODO(X)                                                        \
-  cleanup();                                                                   \
-  assert(false && "TODO: " X);
-
 #define TODO(X) assert(false && "TODO: " X);
 
 namespace fs = std::filesystem;
@@ -20,7 +14,6 @@ namespace fs = std::filesystem;
 static const auto VERSION = "0.0.1";
 
 void print_help();
-void cleanup();
 // TODO: consider just handling this using fs path methods.
 // TODO: -just remove- path handles this tersely.
 bool ends_with(std::string_view target, std::string_view suffix);
@@ -29,24 +22,6 @@ bool ends_with(std::string_view target, std::string_view suffix);
 // Or, move processing functions over to driver.cpp
 void process_file(const CompilerContext &ctx, const fs::path &file);
 void collect_translation_units(const std::vector<fs::path> &o_files);
-
-// TODO: remove this yy* stuff - using the C++ api instead now so it's
-// got class instances.
-extern int yyparse(void);
-// I -assume- this is an integer.
-// This will get fixed later, but yydebug needs to be set for runtime parse
-// debugging
-extern int yydebug;
-// TODO: remove this after swapping to C++ api.
-extern void yyrestart(FILE *);
-
-// ASTProgram is functionally identical to ASTStatementList
-// This will now be in a unique_ptr in ParserDriver after parsing.
-//
-// TODO: this needs to be deleted -> parser.y has been moved over to C++ api
-// A ParserDriver encapsulates the parsing so construct appropriately
-// and call its parse method.
-ASTStatementList *program;
 
 // This is the path to the system's tmp into which all compilation units are
 // compiled. Should this be in the global scope? Probably not.
@@ -66,8 +41,10 @@ int main(int argc, char **argv) {
   // Dump the compiler context to make sure things get set properly.
   std::cout << c_ctx << std::endl;
 
-  // Use two vectors: one for translation units that are compiled,
-  // And one for translation units that are already compiled.
+  // TODO: factor this out of main -> this can be done in the CompilerContext
+  // proper.
+  // Use two vectors: one for translation units that are compiled, And
+  // one for translation units that are already compiled.
   std::vector<fs::path> o_files;
   std::vector<fs::path> precompiled;
 
@@ -101,7 +78,6 @@ int main(int argc, char **argv) {
   // (and flex/bison need to be dealt with to handle rentrant/threading)
   for (auto file : c_ctx.input_files()) {
     auto path = fs::path(file);
-    std::cout << path.extension() << std::endl;
     if (path.extension() == ".eh") {
       // Compile the file under the assumption we're emitting
       // relocatable object code -> the compiler will be compiling everything it
@@ -154,73 +130,80 @@ void process_file(CompilerContext const &ctx, const fs::path &file) {
   // The division operator is overloaded to "join paths"
   auto o_file = temp_directory / file;
 
-  // Open the eh file
-  // TODO: swap bison/flex to C++ and use the member class to take the ifstream.
-  // For now and for testing the parser, just use std::fopen
-  // auto in_file = std::ifstream(file, std::ios::in);
-  // if (!in_file.is_open()) {
-  //   // .. error code to here pls.
-  //   std::cerr << "Could not open file: " << file << std::endl;
-  //   return;
-  // }
+  // Construct a ParserDriver instance to run the parsing.
+  // If successful, the Driver will have the ast stored.
+  // Otherwise, an error code will be set, and scanner_error()
+  // or parser_error() will not be std::nullopt;
+  //
+  // ParserDriver::parse() returns a boolean: true = success.
+  // trace_scanning and trace_parsing (in that order)
+  // can be set to true to output all of the analysis code.
+  auto parser_driver = ParserDriver(file, false, false);
 
-  auto fp = std::fopen(file.c_str(), "r");
-  if (!fp) {
-    std::cerr << "Could not open file: " << file << std::endl;
+  bool res = parser_driver.parse();
+  // NOTE: right now this only stores one error code -per- error.
+  // If there is another error that happens
+  // before the parse, then perror gets called to print to stderr.
+  // For now, I'm just dumping everything to stdout for debugging.
+  if (!res) {
+    if (parser_driver.scanner_error() != std::nullopt) {
+      std::cerr << "Error during scanning. Code: "
+                << parser_driver.scanner_error().value() << std::endl;
+    }
+
+    if (parser_driver.parser_error() != std::nullopt) {
+      std::cerr << "Error during parsing. Code: "
+                << parser_driver.parser_error().value() << std::endl;
+    }
     return;
   }
 
-  yyrestart(fp);
-  yyparse();
-  std::fclose(fp);
-  // TODO: read up on how to check for errors from the parser.
-  // (or if it just crashes, lol)
-  // Avoid the crashes where possible -> and try to recover.
-  // Bail out if it's an issue, since bison will also probably have to delete
-  // the pointer. We don't want to delete it twice.
+  // Otherwise, we consume the AST from the ParserDriver and
+  // pass it onto the next stage of the pipeline.
+  std::unique_ptr<ASTStatement> program =
+      std::move(parser_driver).consume_ast();
 
-  // NOTE: technically, since asserts crash the program, the OS will just delete
-  // the pointer and free up the memory anyway.
-  // It's not particularly prudent to deconstruct everything.
-  CLEANUP_TODO("Generate llvm ir from the AST.");
+  // parser_driver -should not be touched from this point onward-
+  // but there's no way to access the ast from the class;
+  // at the worst, it's member is now nullptr, but
+  // just don't touch it and pretend it's "consumed"
 
-  CLEANUP_TODO("Handle llvm optimization.");
+  // Check and make sure the program pointer is the actual proper type.
+  // This will be removed/buried once the implementation is settled
+  // -- asserts are helpful.
+  assert(program->type() == ASTType::ASTStatementList &&
+         "Parsing type invariant broken.");
+
+  // TODO: write a way to print the tree to make sure it's the proper shape.
+  // (It will make codegen much less of a headache if the tree is known to
+  //  -mostly- be correct)
+
+  TODO("Generate llvm ir from the AST.");
+
+  TODO("Handle llvm optimization.");
 
   // Check the error state and jump to bail if there's a problem.
   // At the moment, lol, there is no error reporting
   // This is TODO, but not absolutely necssary to implement just yet.
   if (ctx.dump_ast()) {
     // NOTE TO SELF: Look into how GCC/LLVM do this.
-
-    CLEANUP_TODO("Implement dumping ast");
+    TODO("Implement dumping ast");
   } else if (ctx.emit_llvm()) {
     // LLVM uses .bc for bytecode.
     o_file.replace_extension("bc");
 
-    CLEANUP_TODO("Implement dumping llvm")
+    TODO("Implement dumping llvm")
   } else if (ctx.emit_asm()) {
     // I believe .s is what most assemblers expect.
     o_file.replace_extension("s");
-    CLEANUP_TODO("Implement dumping asm")
+    TODO("Implement dumping asm")
   } else {
     // Replace the file extension to ".o"
     o_file.replace_extension("o");
 
     // Otherwise, emit binary.
-    CLEANUP_TODO("Implement emitting the object binary.");
+    TODO("Implement emitting the object binary.");
   }
-
-bail:
-  cleanup();
-}
-
-void cleanup() {
-  if (!program) {
-    return;
-  }
-  // Clear the ASTProgram pointer.
-  delete program;
-  program = nullptr;
 }
 
 // Utility fn for "ends_with" in case of no c++ 20.
