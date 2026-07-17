@@ -69,12 +69,10 @@ void ASTVariableExpr::print_node(size_t depth) {
   std::cout << "ASTVariableExpr: " << std::endl;
   print_branch_chars(depth);
   std::cout << "name: " << m_name << std::endl;
-  print_branch_chars(depth);
-  std::cout << "val: " << std::endl;
 }
 void ASTExprList::print_node(size_t depth) {
   print_branch_chars(depth);
-  std::cout << "ASTGlobalExpr: " << std::endl;
+  std::cout << "ASTExprList: " << std::endl;
   print_branch_chars(depth);
   std::cout << "Exprs: " << std::endl;
   for (auto &val : m_exprs) {

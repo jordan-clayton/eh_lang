@@ -38,6 +38,11 @@ static std::string escape_quotes(const std::string &arg) {
 int link_program(CompilerContext const &ctx,
                  const std::vector<fs::path> &object_files) {
 
+  // TODO: handle this properly later.
+  //  -> the linker shouldn't be fed zero object files.
+  if (object_files.empty())
+    return -1;
+
   std::ostringstream cmd;
   cmd << "cc";
 
@@ -91,6 +96,12 @@ extern char **environ;
 // direct interfacing with POSIX stuff in C--I'm too spoiled by Rust :(
 int link_program(CompilerContext const &ctx,
                  const std::vector<fs::path> &object_files) {
+
+  // TODO: handle this properly later.
+  //  -> the linker shouldn't be fed zero object files.
+  if (object_files.empty())
+    return -1;
+
   std::vector<char *> argv;
   // cc + -o + filename + nullptr (at the end) + object files.
   argv.reserve(4 + object_files.size());

@@ -86,6 +86,10 @@ int main(int argc, char **argv) {
       o_file.replace_extension(ext);
 
       // Process the file
+      //
+      // -> NOTE: when this function returns nonzero exit codes,
+      //    it mustn't push the filename to the o_files, or the linker will get
+      //    mad.
       process_file(c_ctx, path);
 
       // Push the path of the temporary file so it can be retrieved for linking.
@@ -152,7 +156,7 @@ void process_file(CompilerContext const &ctx, const fs::path &file) {
       std::cerr << "Error during parsing. Code: "
                 << parser_driver.parser_error().value() << std::endl;
     }
-    return;
+    TODO("Implement genuine error handling.");
   }
 
   // Otherwise, we consume the AST from the ParserDriver and
