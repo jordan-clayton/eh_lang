@@ -14,9 +14,6 @@ namespace fs = std::filesystem;
 static const auto VERSION = "0.0.1";
 
 void print_help();
-// TODO: consider just handling this using fs path methods.
-// TODO: -just remove- path handles this tersely.
-bool ends_with(std::string_view target, std::string_view suffix);
 
 // Decide whether to encapsulate these within a Compiler class.
 // Or, move processing functions over to driver.cpp
@@ -26,7 +23,7 @@ void collect_translation_units(const std::vector<fs::path> &o_files);
 // This is the path to the system's tmp into which all compilation units are
 // compiled. Should this be in the global scope? Probably not.
 // At some point after the compiler is up and working, this should be refactored
-// into a namespace.
+// into a namespace (or the compiler context).
 fs::path temp_directory;
 
 int main(int argc, char **argv) {
@@ -39,10 +36,13 @@ int main(int argc, char **argv) {
   }
 
   // Dump the compiler context to make sure things get set properly.
+  // TODO: remove this before releasing.
   std::cout << c_ctx << std::endl;
 
-  // TODO: factor this out of main -> this can be done in the CompilerContext
-  // proper.
+  // TODO: factor this out of main -> this can be done in the CompilerContext.
+  // Similarly for all of the extensions and watnot -- get this code out of
+  // main.
+
   // Use two vectors: one for translation units that are compiled, And
   // one for translation units that are already compiled.
   std::vector<fs::path> o_files;
@@ -52,9 +52,6 @@ int main(int argc, char **argv) {
   // as it cannot compile intermediate object code without access to the
   // system's temporary folder.
   temp_directory = fs::temp_directory_path();
-
-  // Debug mode during parsing
-  // yydebug = 1;
 
   // TODO: initialize llvm.
   // TODO: this predicates on the llvm stuff to be implemented, first, lol.
@@ -211,28 +208,6 @@ void process_file(CompilerContext const &ctx, const fs::path &file) {
     // Otherwise, emit binary.
     TODO("Implement emitting the object binary.");
   }
-}
-
-// Utility fn for "ends_with" in case of no c++ 20.
-bool ends_with(std::string_view target, std::string_view suffix) {
-  auto len = suffix.length();
-  int cmp_start = target.length() - len;
-  if (cmp_start < 0)
-    return false;
-
-  // Truncate the stringview
-  target.remove_prefix(cmp_start);
-
-  assert(target.length() == suffix.length() &&
-         "BUG: ends_with truncated target stringview does not match suffix "
-         "length.");
-
-  for (size_t i = 0; i < target.length(); ++i) {
-    if (target[i] != suffix[i])
-      return false;
-  }
-
-  return true;
 }
 
 void collect_translation_units(const std::vector<fs::path> &o_files) {

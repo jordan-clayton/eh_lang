@@ -4,12 +4,15 @@ static const char *proc = "cc";
 static const char *tack_o = "-o";
 
 // WINDOWS
+// This is probably going to be wrong. I don't currently have a setup to test
+// this and it's low-priority. I will do what I can to get it working properly,
+// but do not expect great things for the interim.
 #ifdef _WIN32
 #include <sstream>
 #include <windows.h>
 
 // TODO: research this further
-// This should conform (mostly) to CommandLineToArgvW.
+// This should conform (mostly) to CommandLineToArgvW?
 static std::string escape_quotes(const std::string &arg) {
   // No annoying characters, return the string itself.
   if (arg.find_first_of(" \t\"") == std::string::npos && !arg.empty()) {
@@ -30,11 +33,10 @@ static std::string escape_quotes(const std::string &arg) {
 }
 
 // Full disclosure: this was output from a clanker.
-// I don't use Windows and have -zero- clue how to spawn a subprocess in
-// windows. Any and all corrections to this routine are welcomed; feel free to
-// file a PR.
+// I don't use Windows and have -zero- clue how to
+// properly spawn a windows subprocess.
 int link_program(CompilerContext const &ctx,
-                 std::vector<fs::path> &object_files) {
+                 const std::vector<fs::path> &object_files) {
 
   std::ostringstream cmd;
   cmd << "cc";
@@ -121,7 +123,7 @@ int link_program(CompilerContext const &ctx,
   }
 
   int wait_status;
-  // Process error.
+  // (i.e. nonzero return = Process error.)
   if (waitpid(pid, &wait_status, 0) == -1) {
     return -1;
   }
