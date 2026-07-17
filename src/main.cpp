@@ -178,6 +178,13 @@ void process_file(CompilerContext const &ctx, const fs::path &file) {
   // (It will make codegen much less of a headache if the tree is known to
   //  -mostly- be correct)
 
+  // This dumps the tree (poorly).
+  // If there are any null nodes, this will segfault, so brace for impact.
+  //
+  // There -shouldn't- be any infinite recursion, but I've yet to
+  // test that claim, so there could be bugs.
+  program->print_node(0);
+
   TODO("Generate llvm ir from the AST.");
 
   TODO("Handle llvm optimization.");

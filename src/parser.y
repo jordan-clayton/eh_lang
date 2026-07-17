@@ -54,9 +54,10 @@
   
 }
 
-/* TODO: Find wherever std::move(..) is used to construct a vector.
-   It's implicitly copying so the vector needs to be initialized first, 
-   and then just push to it.
+/* TODO: Remove explicit vector constructions from base-case productions.
+   Bison apparenlty pre-initializes empty vectors, and vec{1} falls back to std::vector(1)
+   which is a count constructor. This is the source of the off-by-one with initial nullptr
+   bug.
    */
 
 /* NOTE: I think it -should- be possible to handle the manifests (macros)
@@ -634,7 +635,7 @@ decl_statement: auto_statement {
               ;
 
 auto_statement: AUTO auto_defns_list {
-              std::cout << "Parsed an autovar declaration!" << std::endl;
+                std::cout << "Parsed an autovar declaration!" << std::endl;
                 auto autodecl = ASTAuto(std::move($2));
                 $$ = std::make_unique<ASTAuto>(std::move(autodecl));
               }
@@ -647,6 +648,7 @@ auto_defns_list: auto_var { std::cout << "Parsed auto var!" << std::endl;
                   $$ = std::move(auto_var);
                }
                | auto_defns_list COMMA auto_var {
+                 assert($3 && "A null autovar shouldn't be added to auto_defns list");
                  $1.push_back(std::move($3));
                  $$ = std::move($1);
                }
