@@ -54,12 +54,6 @@
   
 }
 
-/* TODO: Remove explicit vector constructions from base-case productions.
-   Bison apparenlty pre-initializes empty vectors, and vec{1} falls back to std::vector(1)
-   which is a count constructor. This is the source of the off-by-one with initial nullptr
-   bug.
-   */
-
 /* NOTE: I think it -should- be possible to handle the manifests (macros)
    as part of the grammar parsing--as far as I know, it's possible to
    use flex states and hijack the token stream during parsing.
@@ -82,14 +76,14 @@
 
  /* ALL nonterminals that inherit from ASTExpr should be placed here
    */
-%nterm <std::unique_ptr<ASTExpr>> external_size value numeric string_constant initial_value initial_string list_element auto_size twit_op clob_reg asm_template  loop_ind constant
+%nterm <std::unique_ptr<ASTExpr>> external_size value numeric string_constant initial_value initial_string list_element auto_size twit_op clob_reg asm_template  loop_ind constant named_case
 
 /*All nonterminals that evaluate to a vector of ASTExprs should be placed here*/
 %nterm <std::vector<std::unique_ptr<ASTExpr>>> fn_args initial_list list output_operands input_operands twit_ops clobbered_registers clob_regs arg_list
 /*All nonterminals that evaluate to a vector of ASTStatements should be placed here*/
 %nterm <std::vector<std::unique_ptr<ASTStatement>>> auto_defns_list string_case_list word_case_list
 
-%nterm <std::pair<std::unique_ptr<ASTExpr>, std::unique_ptr<ASTExpr>>> word_comp
+%nterm <std::pair<std::unique_ptr<ASTExpr>, std::unique_ptr<ASTExpr>>> word_comp non_relational
 
 
  /* Identifier propagates up the token string.
@@ -925,12 +919,12 @@ string_case_list : string_case {
                     }
                 ;
 
-string_case: CASE string_constant COLON statement { 
+string_case: named_case statement { 
            /* This returns ASTStringCase with a single-element slabel vec.*/ 
-            auto s_case = ASTStringCase(std::move($2), std::move($4));
+            auto s_case = ASTStringCase(std::move($1), std::move($2));
             $$ = std::make_unique<ASTStringCase>(std::move(s_case));
            }
-           | CASE string_constant COLON string_case {
+           | named_case string_case {
 
              /*  This has to decide based on whether string_case
                  is ASTStringCase or ASTDefault (and possibly needs some rethinking).
@@ -947,20 +941,21 @@ string_case: CASE string_constant COLON statement {
              */
               
               /* Take ownership of the last string_case */
-              std::unique_ptr<ASTStatement> s_case = std::move($4);
+              std::unique_ptr<ASTStatement> s_case = std::move($2);
               auto a_type = s_case -> type();
               assert((a_type == ASTType::ASTStringCase || a_type == ASTType::ASTDefaultCase) && "Type mismatch in String-Case parsing.");
 
               if (a_type == ASTType::ASTStringCase) {
                 auto sc = std::unique_ptr<ASTStringCase>(static_cast<ASTStringCase*>(s_case.release()));
-                sc -> add_case(std::move($2));
+                sc -> add_case(std::move($1));
                 $$ = std::move(sc); 
               } else {
                 /* Consume the innards of the default case (i.e. rip out the statement) 
                    and construct a string-case with holds_default set to true.
                    s_case (old) will die at the end of this scope. */
                 ASTDefaultCase dc = std::move(*static_cast<ASTDefaultCase*>(s_case.release()));
-                auto new_s_case = ASTStringCase(std::move(dc)); 
+                auto new_s_case = ASTStringCase(std::move(dc));
+                new_s_case.add_case(std::move($1));
                 $$ = std::make_unique<ASTStringCase>(std::move(new_s_case));
               }
               
@@ -971,6 +966,8 @@ string_case: CASE string_constant COLON statement {
               $$ = std::make_unique<ASTDefaultCase>(std::move(def));
            }
            ;
+
+named_case: CASE string_constant COLON { $$ = std::move($2);}            
 
 word_select_statement: SELECT LMOE value RMOE LCURLY word_case_list RCURLY {
                         /* Returns unique ptr to ASTWordSelect */
@@ -1006,9 +1003,9 @@ word_case_list : word_case {
                }
                ;
 
-
+      /* NOTE: this may still have shift/reduce problems*/
 word_case: word_comp COLON statement { 
-              auto cmp = std::vector<std::pair<std::unique_ptr<ASTExpr>, std::unique_ptr<ASTExpr>>>{1};
+              auto cmp = std::vector<std::pair<std::unique_ptr<ASTExpr>, std::unique_ptr<ASTExpr>>>{};
               cmp.push_back(std::move($1));
               auto w_case = ASTWordCase(std::move(cmp), std::move($3));
               $$ = std::make_unique<ASTWordCase>(std::move(w_case));
@@ -1036,6 +1033,7 @@ word_case: word_comp COLON statement {
             } else {
               ASTDefaultCase dc = std::move(*static_cast<ASTDefaultCase*>(w_case.release()));
               auto new_w_case = ASTWordCase(std::move(dc));
+              new_w_case.add_case(std::move($1));
               $$ = std::make_unique<ASTWordCase>(std::move(new_w_case));
             }
          }
@@ -1047,17 +1045,9 @@ word_case: word_comp COLON statement {
          ;
 
   /* This is the w-label grammar piece in the specification, minus the default */
-word_comp: CASE numeric { 
-             auto np = std::move($2);
-             assert((np -> type() == ASTType::ASTNumber) && "Type invariant violated in word_comp." );
-             auto lhs = std::unique_ptr<ASTNumber>(static_cast<ASTNumber*>(np.release()));
-             // Copy to the rhs.
-             size_t num = lhs -> value();
-             auto rhs = std::make_unique<ASTNumber>(ASTNumber(num));
-
-             $$ = std::make_pair<std::unique_ptr<ASTExpr>, std::unique_ptr<ASTExpr>>(std::move(lhs), std::move(rhs));
-
-         }
+word_comp: non_relational {
+            $$ = std::move($1);
+         } 
          | CASE relational_op numeric {
            /* This has to switch on the relational op
               Semantics are on page 27.
@@ -1131,6 +1121,17 @@ word_comp: CASE numeric {
                 yy::Parser::error(loc, "Invalid operator used in word select");
                 YYABORT;
              }
+         };
+
+non_relational : CASE numeric { 
+               auto np = std::move($2);
+               assert((np -> type() == ASTType::ASTNumber) && "Type invariant violated in word_comp." );
+               auto lhs = std::unique_ptr<ASTNumber>(static_cast<ASTNumber*>(np.release()));
+               // Copy to the rhs.
+               size_t num = lhs -> value();
+               auto rhs = std::make_unique<ASTNumber>(ASTNumber(num));
+
+               $$ = std::make_pair<std::unique_ptr<ASTExpr>, std::unique_ptr<ASTExpr>>(std::move(lhs), std::move(rhs));
          }
          | CASE numeric RANGE_OP numeric {
            /* This is a simple construction of std::unique_ptr<std::pair<...>>
@@ -1174,7 +1175,7 @@ word_comp: CASE numeric {
          }
          ;
 
-relational_op: LT {$$ = Binop::Lt;}
+relational_op : LT {$$ = Binop::Lt;}
              | LTEQ {$$ = Binop::LtEq;}
              | GT {$$ = Binop::Gt;}
              | GTEQ {$$ = Binop::GtEq;}

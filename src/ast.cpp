@@ -21,6 +21,12 @@ void print_branch_chars(size_t depth) {
 // I can't quite remember if all of these are never nullptr.
 // But expect a segfault or two at nodes I've forgotten
 // until things are proper.
+// ** For now, the nullptr segfaults are helpful for sussing out goof-ups in
+//    parsing, so these will remain as they are.
+//
+// ** Some nullchecks -are- done (ASTTwit):
+//  - these should probably be removed when fuzz-testing
+//    the twit-ops parsing.
 void ASTFnDefn::print_node(size_t depth) {
   print_branch_chars(depth);
   std::cout << "ASTFnDefn: " << std::endl;
