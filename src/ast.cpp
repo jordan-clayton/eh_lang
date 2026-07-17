@@ -4,7 +4,8 @@
 
 // This is probably going to look gnarly. Fix accordingly.
 void print_branch_chars(size_t depth) {
-  for (size_t i = 0; i < depth; ++i) {
+  auto max = (depth > 0) ? depth - 1 : depth;
+  for (size_t i = 0; i < max; ++i) {
     // This is 2 spaces and is intentional--tabs can render weirdly.
     std::cout << "  ";
   }

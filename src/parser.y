@@ -1309,7 +1309,7 @@ value : LMOE value RMOE {
               YYABORT;
              }
         } 
-        auto fn_call = ASTFnCall(std::move($1), std::move($3));
+        auto fn_call = ASTFnCall(std::move(id), std::move($3));
         $$ = std::make_unique<ASTFnCall>(std::move(fn_call));
         
       }
