@@ -173,11 +173,14 @@ void ASTFnCall::print_node(size_t depth) {
     arg->print_node(depth + 1);
   }
 }
+
+// Since arithmetic is all signed,
+// this should print out signed arithmetic.
 void ASTNumber::print_node(size_t depth) {
   print_branch_chars(depth);
   std::cout << "ASTNumber: " << std::endl;
   print_branch_chars(depth);
-  std::cout << "val: " << m_val << std::endl;
+  std::cout << "val: " << static_cast<std::ptrdiff_t>(m_val) << std::endl;
 }
 void ASTByte::print_node(size_t depth) {
   print_branch_chars(depth);

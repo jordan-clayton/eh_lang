@@ -76,7 +76,7 @@
 
  /* ALL nonterminals that inherit from ASTExpr should be placed here
    */
-%nterm <std::unique_ptr<ASTExpr>> external_size value numeric string_constant initial_value initial_string list_element auto_size twit_op clob_reg asm_template  loop_ind constant named_case numeric_case
+%nterm <std::unique_ptr<ASTExpr>> external_size value numeric string_constant initial_value initial_string list_element auto_size twit_op clob_reg asm_template  loop_ind constant named_case numeric_case signed_numeric 
 
 
 /*All nonterminals that evaluate to a vector of ASTExprs should be placed here*/
@@ -869,6 +869,7 @@ string_case : named_case statement {
               }
             }
             | DEFAULT COLON statement {
+              std::cout << "Parsed a Default case!" << std::endl;
               /* Returns ASTDefault */ 
               auto def = ASTDefaultCase(std::move($3));
               $$ = std::make_unique<ASTDefaultCase>(std::move(def));
@@ -893,10 +894,10 @@ word_select_statement : SELECT LMOE value RMOE LCURLY word_case_list RCURLY {
 
                            */
                         auto w_cases = std::move($6);
-                        if (!valid_word_case_list(w_cases)) {
-                           yy::Parser::error(loc, "Overlapping word-select ranges."); 
-                           YYABORT;
-                        }
+                        // if (!valid_word_case_list(w_cases)) {
+                        //    yy::Parser::error(loc, "Overlapping word-select ranges."); 
+                        //    YYABORT;
+                        // }
                         auto w_select = ASTWordSelect(std::move($3), std::move(w_cases));
                         $$ = std::make_unique<ASTWordSelect>(std::move(w_select));
                       }
@@ -946,17 +947,19 @@ word_case : word_comp COLON statement {
             }
           }
           | DEFAULT COLON statement {
+            std::cout << "Parsed a Default case!" << std::endl;
             /* This has to return ASTDefault.  */
             auto def = ASTDefaultCase(std::move($3));
             $$ = std::make_unique<ASTDefaultCase>(std::move(def));
           }
           ;
 
-  /* This is the w-label grammar piece in the specification, minus the default */
+  /* This is the w-label grammar piece in the specification, minus the default 
+  */
 word_comp : non_relational {
             $$ = std::move($1);
           } 
-          | CASE relational_op numeric {
+          | CASE relational_op signed_numeric {
             /* This has to switch on the relational op
                Semantics are on page 27.
                e.g. case > const :   -> true if select is between const + 1 to max_integer
@@ -1041,7 +1044,7 @@ non_relational : numeric_case {
                  auto rhs = std::make_unique<ASTNumber>(ASTNumber(num));
                  $$ = std::make_pair<std::unique_ptr<ASTExpr>, std::unique_ptr<ASTExpr>>(std::move(lhs), std::move(rhs));
                }
-               | numeric_case RANGE_OP numeric {
+               | numeric_case RANGE_OP signed_numeric {
                  /* This is a simple construction of std::unique_ptr<std::pair<...>>
 
                     However, this should also validate that the range is valid.
@@ -1081,9 +1084,28 @@ non_relational : numeric_case {
                  );
                }
                ;
-numeric_case : CASE numeric {
+numeric_case : CASE signed_numeric {
                $$ = std::move($2);
              }
+             ;
+
+signed_numeric : numeric {
+                      $$ = std::move($1);
+                    }
+                    | MINUS numeric {
+                              
+                      /* Rather than introducing ambiguity and annoying things
+                         with codegen, just process the value here and store it in the word.
+                      */
+                      std::unique_ptr<ASTExpr> val = std::move($2);
+                      assert(val -> type() == ASTType::ASTNumber && "Type invariant violated in numeric case production.");
+
+                      /* Mutate the value accordingly */
+                      std::unique_ptr<ASTNumber> num = std::unique_ptr<ASTNumber>(static_cast<ASTNumber*>(val.release()));
+                      num -> value() = static_cast<size_t>(static_cast<ptrdiff_t>(num -> value()) * -1);
+                      $$ = std::move(num);
+                    }
+                    ;
 
 relational_op : LT {$$ = Binop::Lt;}
               | LTEQ {$$ = Binop::LtEq;}

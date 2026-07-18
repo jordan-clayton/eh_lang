@@ -66,9 +66,14 @@ stdlib: ehlang
 .PHONY: hello
 hello: ehlang
 	$(BUILD)/ehlang -o hello	$(EXAMPLES)/hello.eh
+
 .PHONY: matrix
 matrix: ehlang
 	$(BUILD)/ehlang -o matrix $(EXAMPLES)/matrix.eh
+
+.PHONY: select 
+select: ehlang
+	$(BUILD)/ehlang -o select $(EXAMPLES)/select.eh
 
 .PHONY: 
 run_hello: hello 

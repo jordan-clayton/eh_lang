@@ -192,6 +192,7 @@ ALPHA_CHARACTER ([\._]|{LETTER})
 "else"              {return TOKEN(ELSE);}
 "select"            {return TOKEN(SELECT);}
 "case"              {return TOKEN(CASE);}
+"default"           {return TOKEN(DEFAULT);}
 "::"                {return TOKEN(RANGE_OP);} 
 "enable"            {return TOKEN(ENABLE);}
 "disable"           {return TOKEN(DISABLE);}
