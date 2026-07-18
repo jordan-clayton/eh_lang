@@ -10,17 +10,6 @@
 
 // Forward declare LLVM values, everythings going into
 // ast.cpp and ast_llvm.cpp
-//
-// TODO: URGENT! Fix all vector brace-initializations of the form:
-// vec{1} and similar. This is not a "capacity reserve" constructor as
-// assumed--it falls back to the count-constructor that initializes
-// a default-constructed object.
-//
-// It doesn't save any time since generally only one object is going to
-// be pushed, and default vector constructors (afaik) don't actually
-// allocate--so the allocation happens on push/reserve;
-// I would assume this means that a move will not trigger redundant
-// allocation penalties, but correctness is paramount here.
 
 namespace llvm {
 class Value;
@@ -904,6 +893,11 @@ public:
             std::move(min), std::move(max)});
   }
 
+  auto cmps() const & -> const
+      std::vector<std::pair<std::unique_ptr<ASTExpr>, std::unique_ptr<ASTExpr>>>
+          & {
+    return m_cmps;
+  }
   auto holds_default() const & -> const bool & { return m_holds_default; }
   virtual void print_node(size_t depth) override;
 };

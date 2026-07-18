@@ -25,7 +25,7 @@ main() {
   i = string_matcher(buffer);
 
   \ No range can overlap. Each case must be mutually exclusive.
-  \ e.g. (-inf, 0], [1], [2, 4] (inclusive), [5, inf).
+  \ e.g. (-inf, -1], [0, 0], [1, 1], [2, 4] (inclusive), [5, inf).
   select (i) {
     case 1: putchar('1');
     case 2 :: 4: putchar('9'); \ This is just a sum of the return values in string_matcher.

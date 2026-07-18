@@ -32,6 +32,7 @@
   #include<memory>
   #include<vector>
   #include<cassert>
+  #include<algorithm>
   #include "ast.hpp"
    /* Holds binops/unary ops with their actual
       semantic meaning separated from token. */
@@ -894,10 +895,10 @@ word_select_statement : SELECT LMOE value RMOE LCURLY word_case_list RCURLY {
 
                            */
                         auto w_cases = std::move($6);
-                        // if (!valid_word_case_list(w_cases)) {
-                        //    yy::Parser::error(loc, "Overlapping word-select ranges."); 
-                        //    YYABORT;
-                        // }
+                        if (!valid_word_case_list(w_cases)) {
+                           yy::Parser::error(loc, "Overlapping word-select ranges."); 
+                           YYABORT;
+                        }
                         auto w_select = ASTWordSelect(std::move($3), std::move(w_cases));
                         $$ = std::make_unique<ASTWordSelect>(std::move(w_select));
                       }
@@ -1621,9 +1622,116 @@ identifier : IDENTIFIER {
            ;
 %% 
 
-// USER CODE SECTION.
+  // USER CODE SECTION
+
+ /* It is assumed that every ASTStatement in this vector is in-fact a ASTWordCase.
+    If this invariant is not upheld, there's an error in the grammar implementation.
+
+    ** Also, this is rather spicy, so it needs to be properly tested to ensure the
+       casting doesn't bug out.
+    --> the pointers are guaranteed to live longer than this function, so
+        it should not be expected to encounter nullptr.
+    --> i.e. If this throws any bugs, it should only be the casting.
+        a nullptr problem indicates an issue with the grammar implementation.
+ */
+std::vector<std::pair<ptrdiff_t, ptrdiff_t>> case_pair_maker(const std::vector<std::unique_ptr<ASTStatement>>& cases) {
+   std::vector<std::pair<ptrdiff_t, ptrdiff_t>> pairs;
+   // At the very least, reserve cases.size() slots.
+   pairs.reserve(cases.size());
+
+  for (auto & w_case: cases) {
+    // Assert that the case is either ASTDefault or ASTWordCase
+    auto type = w_case -> type();
+    assert((type == ASTType::ASTDefaultCase || type == ASTType::ASTWordCase) && "Type invariant not upheld in ASTWordCase validation.");
+    // Skip adding to the vector if it's the default case.
+    if (type == ASTType::ASTDefaultCase){
+      continue;
+    }
+
+
+    // Grab the raw pointer and manipulate.
+    ASTWordCase* w_ref = static_cast<ASTWordCase*>(w_case.get());
+
+    for (auto &cmp : w_ref -> cmps()) {
+      // TODO: remove this print stmt amongst the other myriad comments.
+      // This -should- be done with a proper debugger, but, breakpoints + bison
+      // seems like a headache.
+      std::cout << "Emplacing range pair." << std::endl;
+      // Assert that it's ASTNumber --> again, it has to be by the grammar.
+      auto lhs_type = cmp.first -> type();
+      auto rhs_type = cmp.second -> type();
+      assert(lhs_type == ASTType::ASTNumber && "LHS of word_comp invariant violated in ASTWordCase validation.");
+
+      assert(rhs_type == ASTType::ASTNumber && "LHS of word_comp invariant violated in ASTWordCase validation.");
+
+      // Similarly, just grab the raw pointer and manipulate.
+      ASTNumber* lhs = static_cast<ASTNumber*>(cmp.first.get());
+      ASTNumber* rhs = static_cast<ASTNumber*>(cmp.second.get());
+      // Cast size_t to ptrdiff_t, since arithmetic is signed.
+      ptrdiff_t lhs_val = static_cast<ptrdiff_t>(lhs ->value());
+      ptrdiff_t rhs_val = static_cast<ptrdiff_t>(rhs ->value());
+
+      // Push a new pair to the pairs vector.
+      // For cases where an "empty range" (e.g. lhs > rhs) is in
+      // the case list, swap the two so that this only validates for
+      // mutual exclusivity.
+      if (lhs_val > rhs_val) {
+        pairs.emplace_back(rhs_val, lhs_val);
+      } else {
+        pairs.emplace_back(lhs_val, rhs_val);
+      }
+    }
+  }
+  
+  // Return the vector of pairs of ptrdiff_t.
+  return pairs;
+}
+
+// This is a case of the "activity selection algorithm
+bool no_overlaps(std::vector<std::pair<ptrdiff_t, ptrdiff_t>>& pairs) {
+  // Vacuous case.
+  if (pairs.size() == 1) {
+    // TODO: remove this print and just make one-line return once debugging
+    // is done proper.
+    std::cout << "Vacuous truth: only one word case." << std::endl;
+    return true;
+  }
+
+  // Sort ascending by the "max" of a range.
+  std::sort(pairs.begin(), pairs.end(), [](const auto& p1, const auto& p2) {
+    return p1.second < p2.second;
+  });
+  
+  // Start an index to the first maximum.
+  size_t k = 0;
+  // Loop through the remaining and record the valid ranges.
+  // Fail out as soon as we hit an overlap.
+  for (size_t i = 1; i < pairs.size(); ++ i) {
+    if (pairs[i].first > pairs[k].second){
+      // keep a rolling record of the non-overlapping cases
+      k = i;
+    } else {
+      return false;
+    }
+  }
+  return true;
+  
+}
+
 bool valid_word_case_list(const std::vector<std::unique_ptr<ASTStatement>>& cases){
-  assert(false && "TODO: implement word-case validator routine");
+  // This will never ever hit; a word-case list, by the grammar,
+  // is always at least 1 member.
+  // But, an empty case list is invalid by the semantics of this function.
+  if (cases.empty()) {
+    // TODO: remove this print statement before release.
+    std::cout << "EMPTY CASE LIST!?" << std::endl;
+    return false;
+  }
+  // Because word cases can possibly have fallthroughs
+  // the vacuous pair has to be validated later :(.
+
+  auto pairs = case_pair_maker(cases);
+  return no_overlaps(pairs);
 }
 
 void yy::Parser::error(const yy::location& l, const std::string& m) {
