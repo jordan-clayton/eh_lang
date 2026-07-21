@@ -1,5 +1,19 @@
 #include "ast.hpp"
 #include "compiler_context.hpp"
+// Note: this brings in a lot of llvm stuff :<
+// (The optimize->finalize step of the pipeline will also bring in a
+//  bunch of llvm stuff).
+// -- I'm not quite sure where to bury the implementations stuff
+//
+// -- It -might- be best to set up a CompilerDriver class or functions
+//    to keep all pipeline stuff in here
+//    ** at least for now.
+//
+//    --> i.e. just import "driver.hpp" in main and let that be the
+//        source of all program includes.
+//
+// -- Or: factor it out into an llvm-specific module.
+#include "llvm_codegen_ctx.hpp"
 #include "location.hh"
 #include <cassert>
 #include <filesystem>
@@ -29,7 +43,7 @@ class Parser;
 class ParserDriver {
   // The plan here is to expose a tack-arg to trace the parsing.
   // It is undecided whether to restructure the CC such that
-  // a ParserDriver instance maps uniquely to an index member of the input
+  // a ParserDriver instance maps uniquely to anindex member of the input
   // files-->
   //    -CompilerContext may instead perform its own filtering over
   //    the input list and instead only expose compilation units to
@@ -99,6 +113,9 @@ public:
   // I -think- this is how you express consume semantics
   // a la a rust (self) -> other function.
   // If not--this will need to be managed carefully.
+  //
+  // ** if the -name- needs to follow the AST, write a proxy object.
+  // ** TODO: this should probably throw if the AST is null.
   std::unique_ptr<ASTStatement> consume_ast() && { return std::move(m_ast); }
   std::unique_ptr<ASTStatement> consume_ast() & = delete;
 
@@ -128,3 +145,49 @@ public:
 // implemented) can just be implemented in these classes, so that main can just
 // be a series of object constructions and method calls
 // that describe the pipeline.
+
+class LlvmIrDriver {
+
+  // This holds all of the relevant symbol tables and LLVM stuff
+  // for driving the IR builder.
+  LlvmCodegenCtx m_llvm_ctx;
+  std::unique_ptr<ASTStatement> m_ast;
+
+  // This mightn't remain, but this is a simple flag, in addition to error
+  // codes, to prevent accidental IR re-generation and consumption without IR
+  // generating.
+  bool m_generated = false;
+
+  // TODO: error codes
+public:
+  LlvmIrDriver() = delete;
+  LlvmIrDriver(const std::string &mod_name, std::unique_ptr<ASTStatement> ast)
+      : m_llvm_ctx{mod_name}, m_ast{std::move(ast)} {
+    // TODO: this has to check for null and bail out accordingly.
+    // This class should -never- be constructed with a null ast;
+    // so this can be an exception.
+    //
+    // Enforcing non-null with unique_ptr requires a lot of boilerplate.
+  }
+
+  // This should walk the tree and generate all the llvm codegen.
+  // --> return true if it was successful.
+  // --> false if not.
+  // ** maybe don't use m_generated as a flag.
+  bool generate_ir();
+
+  LlvmIr extract_ir() & = delete;
+  // Calling this will consume the LlvmIrDriver
+  // and return the proxy object required for the next stage in the pipeline.
+  //
+  // Whoever owns the LlvmIrDriver should not try to touch it after it's
+  // been moved.
+  LlvmIr extract_ir() && {
+    if (!m_generated) {
+      // TODO: throw an actual exception--or decide on what to do.
+      // --> this is just a stub.
+      assert(false && "Tried to extract ir without generating it");
+    }
+    return std::move(m_llvm_ctx).extract_ir();
+  };
+};

@@ -3,6 +3,7 @@
 #include "location.hh"
 #include "parser.hpp"
 
+// This is highly unlikely to remain.
 #define FILE_ERROR -128
 
 bool ParserDriver::parse() {
@@ -61,4 +62,8 @@ void ParserDriver::scan_end() {
   if (m_scanner_res && m_scanner_res != 0) {
     std::perror("Failed to deconstruct lexer.");
   }
+}
+
+bool LlvmIrDriver::generate_ir() {
+  assert(false && "TODO: implement generate_ir()");
 }
