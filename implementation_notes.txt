@@ -1,5 +1,15 @@
 # Some tricky-sticky bits about the language that need extra care:
 
+## Name mangling:
+Since the plan here is to implement an ffi boundary for interfacing, I think name-mangling is probably wise.
+- a c_prefixed identifier can be treated as "no-mangle" <=> c ffi.
+
+- All Eh functions called from c will have type signature: void* func(usize, void**)
+- Similarly, all C functions called from eh -must- have type signature: void* func(usize, void**)
+--> This will make -everything- easier, even if it necessitates some wrapping/shims to link with libc (to fill in libEh.)
+
+--- 
+
 ## Arguments and pseudofunctions:
 - .Nargs() is a "stdlib" function that returns the number of arguments passed to a function
 - .Arg(n) returns the nth (from 0) argument passed to the function

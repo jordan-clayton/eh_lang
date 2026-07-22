@@ -8,8 +8,8 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
-// TODO: add remaining llvm headers if/where necessary.
 
+// TODO: add remaining llvm headers if/where necessary.
 namespace llvm {
 class Value;
 class Function;
@@ -25,9 +25,25 @@ using LLVMValue = llvm::Value;
 using LLVMFunction = llvm::Function;
 using LLVMAllocaInst = llvm::AllocaInst;
 
-enum class StorageKind { Value, WordPointer, BytePointer };
-// This could actually just be a 2-value enum.
-enum class ExternIdKind { Word, Function };
+// This is to alleviate pointer-arithmetic and casting woes.
+// Word = number,
+// Pointer = Word pointer (default implied pointer)
+// BytePointer = Strings/Byte indexing
+// Byte = byte (needs casting when rvalue).
+enum ExprKind { Word, Pointer, BytePointer, Byte };
+
+struct LLVMExprCodegen {
+  LLVMValue *val;
+  ExprKind kind;
+};
+
+// Not sure yet for this: it can and probably should be pushed down in
+// parsing/codegen.
+// -> if an identifier is called(), then it's treated as a callable.
+// -> it might be possible to be completely agnostic and treat it as an opaque
+// ptr.
+// -> need to look at this further..
+enum class ExternIdKind { Word, Function, Unknown };
 
 // Proxy object to extract the IR after building.
 class LlvmIr {
@@ -61,7 +77,7 @@ class LlvmCodegenCtx {
 
   // GLOBAL:
   std::unordered_map<std::string, LLVMValue *> m_named_extern{};
-  std::unordered_map<std::string, StorageKind> m_extern_kind{};
+  std::unordered_map<std::string, ExprKind> m_extern_kind{};
   // This could probably be just Value*(?) but only functions should be in this
   // table.
   //
@@ -73,7 +89,7 @@ class LlvmCodegenCtx {
 
   // LOCAL:
   std::unordered_map<std::string, LLVMAllocaInst *> m_named_auto{};
-  std::unordered_map<std::string, StorageKind> m_auto_kind{};
+  std::unordered_map<std::string, ExprKind> m_auto_kind{};
 
   // This might be better as an unordered hashset.
   // Only the names really need to be tracked, but it might make it easier
@@ -90,20 +106,20 @@ public:
   auto builder() & -> LLVMBuilder & { return *m_builder; }
   auto ctx() & -> LLVMCtx & { return *m_ctx; }
   auto mod() & -> LLVMMod & { return *m_module; }
+  auto mod_raw() -> LLVMMod * { return m_module.get(); }
 
   void add_auto(const std::string &name, LLVMAllocaInst *var) {
     m_named_auto[name] = var;
   }
 
-  void add_auto(const std::string &name, LLVMAllocaInst *var,
-                StorageKind kind) {
+  void add_auto(const std::string &name, LLVMAllocaInst *var, ExprKind kind) {
     m_named_auto[name] = var;
     m_auto_kind[name] = kind;
   }
 
   // "type" information for externs is known, except for
   // when linking with functions/libc.
-  void add_extern(const std::string &name, LLVMValue *var, StorageKind kind) {
+  void add_extern(const std::string &name, LLVMValue *var, ExprKind kind) {
     m_named_extern[name] = var;
     m_extern_kind[name] = kind;
   }
@@ -147,7 +163,7 @@ public:
 
   // NOTE: these probably -should- be std::optional or similar,
   // but nullptr communicates pretty much the same thing.
-  StorageKind *get_auto_kind(const std::string &name) {
+  ExprKind *get_auto_kind(const std::string &name) {
     auto it = m_auto_kind.find(name);
     if (it != m_auto_kind.end()) {
       return &(it->second);
@@ -165,7 +181,7 @@ public:
     }
   }
 
-  StorageKind *get_extern_kind(const std::string &name) {
+  ExprKind *get_extern_kind(const std::string &name) {
     auto it = m_extern_kind.find(name);
     if (it != m_extern_kind.end()) {
       return &(it->second);

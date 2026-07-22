@@ -1,5 +1,7 @@
 #pragma once
 #include "ast_types.hpp"
+// This holds most of the llvm-specific forward declarations.
+#include "llvm_codegen_ctx.hpp"
 #include "ops.hpp"
 #include <memory>
 #include <string>
@@ -10,11 +12,6 @@
 
 // Forward declare LLVM values, everythings going into
 // ast.cpp and ast_llvm.cpp
-
-namespace llvm {
-class Value;
-}
-using LLVMValue = llvm::Value;
 
 static constexpr auto FFI_PREFIX = "c_";
 static constexpr auto FFI_PREFIX_LEN =
@@ -53,7 +50,6 @@ public:
   //  method.
   // - (I'm lukewarm on visitors as a pattern; I think it's perfectly cromulent
   //    to do it procedurally by methods and functions);
-  virtual LLVMValue *codegen() = 0;
   virtual void print_node(size_t depth) = 0;
 };
 
@@ -65,6 +61,9 @@ class ASTExpr : public AST {
 public:
   ASTExpr() = delete;
   ASTExpr(ASTType ast_type) : AST{ast_type} {};
+
+  // LLVMExprCodegen is a tuple-struct holding LLVMValue* and ExprKind
+  virtual LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) = 0;
 };
 
 // (Control flow, declarations -- things that can create or lead to an lvalue,
@@ -73,6 +72,7 @@ class ASTStatement : public AST {
 public:
   ASTStatement() = delete;
   ASTStatement(ASTType ast_type) : AST{ast_type} {};
+  virtual LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) = 0;
 };
 
 // GLOBAL:
@@ -196,7 +196,7 @@ public:
     m_ffi = m_name.rfind(FFI_PREFIX, 0) == 0;
   }
 
-  LLVMValue *codegen() override;
+  LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   auto name() const & -> const std::string & { return m_name; }
   auto is_ffi() const & -> const bool & { return m_ffi; }
   virtual void print_node(size_t depth) override;
@@ -225,7 +225,7 @@ public:
 
   auto name() const & -> const std::string & { return m_name; }
 
-  LLVMValue *codegen() override;
+  LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   virtual void print_node(size_t depth) override;
 };
 
@@ -248,7 +248,7 @@ public:
                           std::vector<std::unique_ptr<ASTExpr>> initial_values)
       : ASTStatement{ASTType::ASTGlobalArray}, m_name{std::move(name)},
         m_size{size}, m_initial_values{std::move(initial_values)} {}
-  LLVMValue *codegen() override;
+  LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   auto name() const & -> const std::string & { return m_name; }
   auto size() const & -> const size_t & { return m_size; }
   void add_value(std::unique_ptr<ASTExpr> value) {
@@ -274,7 +274,7 @@ public:
                            std::unique_ptr<ASTExpr> initial_string)
       : ASTStatement{ASTType::ASTGlobalString}, m_name{std::move(name)},
         m_size{size}, m_initial_string{std::move(initial_string)} {}
-  LLVMValue *codegen() override;
+  LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   auto name() const & -> const std::string & { return m_name; }
   auto size() const & -> const size_t & { return m_size; }
   virtual void print_node(size_t depth) override;
@@ -290,7 +290,7 @@ class ASTExprList : public ASTExpr {
 public:
   ASTExprList(std::vector<std::unique_ptr<ASTExpr>> exprs)
       : ASTExpr(ASTType::ASTExprList), m_exprs{std::move(exprs)} {}
-  LLVMValue *codegen() override;
+  LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
 
   void add_expr(std::unique_ptr<ASTExpr> expr) {
     m_exprs.push_back(std::move(expr));
@@ -313,7 +313,7 @@ public:
 
   explicit ASTVariableExpr(const std::string &&name)
       : ASTExpr{ASTType::ASTVariableExpr}, m_name{std::move(name)} {}
-  LLVMValue *codegen() override;
+  LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
   auto name() const & -> const std::string & { return m_name; }
   virtual void print_node(size_t depth) override;
 };
@@ -354,7 +354,7 @@ public:
   ASTBinop(Binop op, std::unique_ptr<ASTExpr> lhs, std::unique_ptr<ASTExpr> rhs)
       : ASTExpr{ASTType::ASTBinop}, m_op{op}, m_lhs{std::move(lhs)},
         m_rhs{std::move(rhs)} {}
-  LLVMValue *codegen() override;
+  LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
   auto op() const & -> const Binop & { return m_op; }
   virtual void print_node(size_t depth) override;
 };
@@ -367,7 +367,7 @@ class ASTUnaryop : public ASTExpr {
 public:
   ASTUnaryop(Unop op, std::unique_ptr<ASTExpr> expr)
       : ASTExpr{ASTType::ASTUnaryop}, m_op{op}, m_expr{std::move(expr)} {}
-  LLVMValue *codegen() override;
+  LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
   auto op() const & -> const Unop & { return m_op; }
   virtual void print_node(size_t depth) override;
 };
@@ -391,7 +391,7 @@ public:
   ASTWordDeref(std::unique_ptr<ASTExpr> lhs, std::unique_ptr<ASTExpr> rhs)
       : ASTExpr{ASTType::ASTWordDeref}, m_lhs{std::move(lhs)},
         m_rhs{std::move(rhs)} {}
-  LLVMValue *codegen() override;
+  LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
   virtual void print_node(size_t depth) override;
 };
 
@@ -417,7 +417,7 @@ public:
   ASTStringDeref(std::unique_ptr<ASTExpr> lhs, std::unique_ptr<ASTExpr> rhs)
       : ASTExpr{ASTType::ASTStringDeref}, m_lhs{std::move(lhs)},
         m_rhs{std::move(rhs)} {}
-  LLVMValue *codegen() override;
+  LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
   virtual void print_node(size_t depth) override;
 };
 
@@ -441,7 +441,7 @@ public:
   ASTPreIncDec(IncrementType inc_type, std::unique_ptr<ASTExpr> var)
       : ASTExpr{ASTType::ASTPreIncDec}, m_inc_type{inc_type},
         m_variable{std::move(var)} {}
-  LLVMValue *codegen() override;
+  LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
   auto inc_type() const & -> const IncrementType & { return m_inc_type; }
   virtual void print_node(size_t depth) override;
 };
@@ -454,7 +454,7 @@ public:
   ASTPostIncDec(IncrementType inc_type, std::unique_ptr<ASTExpr> var)
       : ASTExpr{ASTType::ASTPostIncDec}, m_inc_type{inc_type},
         m_variable{std::move(var)} {}
-  LLVMValue *codegen() override;
+  LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
   auto inc_type() const & -> const IncrementType & { return m_inc_type; }
   virtual void print_node(size_t depth) override;
 };
@@ -480,7 +480,7 @@ public:
       : ASTExpr{ASTType::ASTFnCall}, m_lvalue{std::move(lvalue)},
         m_args{std::move(args)} {}
 
-  LLVMValue *codegen() override;
+  LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
   void add_arg(std::unique_ptr<ASTExpr> arg) {
     m_args.push_back(std::move(arg));
   }
@@ -493,9 +493,12 @@ class ASTNumber : public ASTExpr {
 
 public:
   ASTNumber(size_t val) : ASTExpr{ASTType::ASTNumber}, m_val{val} {}
-  LLVMValue *codegen() override;
+  LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
   auto value() const & -> const size_t & { return m_val; }
   auto value() & -> size_t & { return m_val; }
+  auto s_value() -> std::ptrdiff_t {
+    return static_cast<std::ptrdiff_t>(m_val);
+  }
   virtual void print_node(size_t depth) override;
 };
 
@@ -504,7 +507,7 @@ class ASTByte : public ASTExpr {
 
 public:
   ASTByte(uint8_t byte) : ASTExpr{ASTType::ASTByte}, m_byte{byte} {}
-  LLVMValue *codegen() override;
+  LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
   auto value() const & -> const uint8_t & { return m_byte; }
   virtual void print_node(size_t depth) override;
 };
@@ -526,7 +529,7 @@ public:
 
   explicit ASTStringConst(const std::string &&val)
       : ASTExpr{ASTType::ASTStringConst}, m_value{std::move(val)} {}
-  LLVMValue *codegen() override;
+  LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
   auto value() const & -> const std::string & { return m_value; }
   virtual void print_node(size_t depth) override;
 };
@@ -541,7 +544,7 @@ public:
             std::unique_ptr<ASTExpr> identifier)
       : ASTExpr{ASTType::ASTTwitOp}, m_constraint{std::move(constraint)},
         m_identifier{std::move(identifier)} {}
-  LLVMValue *codegen() override;
+  LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
   virtual void print_node(size_t depth) override;
 };
 
@@ -554,7 +557,7 @@ public:
              std::unique_ptr<ASTExpr> else_expr)
       : ASTExpr{ASTType::ASTTernary}, m_test{std::move(test_expr)},
         m_then{std::move(then_expr)}, m_else{std::move(else_expr)} {}
-  LLVMValue *codegen() override;
+  LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
   virtual void print_node(size_t depth) override;
 };
 
@@ -583,7 +586,7 @@ class ASTAuto : public ASTStatement {
 public:
   ASTAuto(std::vector<std::unique_ptr<ASTStatement>> names)
       : ASTStatement{ASTType::ASTAuto}, m_names{std::move(names)} {}
-  LLVMValue *codegen() override;
+  LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
 
   void add_autovar(std::unique_ptr<ASTStatement> var) {
     m_names.push_back(std::move(var));
@@ -620,7 +623,7 @@ class ASTExtern : public ASTStatement {
 public:
   ASTExtern(std::vector<std::string> names)
       : ASTStatement{ASTType::ASTExtern}, m_names{std::move(names)} {}
-  LLVMValue *codegen() override;
+  LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   virtual void print_node(size_t depth) override;
 };
 
@@ -634,7 +637,7 @@ public:
       : ASTStatement{ASTType::ASTScalarVariable}, m_name{name} {}
   explicit ASTScalarVariable(const std::string &&name)
       : ASTStatement{ASTType::ASTScalarVariable}, m_name{std::move(name)} {}
-  LLVMValue *codegen() override;
+  LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
 
   auto name() const & -> const std::string & { return m_name; }
   virtual void print_node(size_t depth) override;
@@ -656,7 +659,7 @@ public:
   explicit ASTArrayVariable(const std::string &&name, size_t size)
       : ASTStatement{ASTType::ASTArrayVariable}, m_name{std::move(name)},
         m_size{size} {}
-  LLVMValue *codegen() override;
+  LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   auto name() const & -> const std::string & { return m_name; }
   auto size() const & -> const size_t & { return m_size; }
   virtual void print_node(size_t depth) override;
@@ -673,7 +676,7 @@ public:
   explicit ASTStringVariable(const std::string &&name, size_t size)
       : ASTStatement{ASTType::ASTStringVariable}, m_name{std::move(name)},
         m_size{size} {}
-  LLVMValue *codegen() override;
+  LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   auto name() const & -> const std::string & { return m_name; }
   auto size() const & -> const size_t & { return m_size; }
   virtual void print_node(size_t depth) override;
@@ -688,7 +691,7 @@ public:
       : ASTStatement{ASTType::ASTGoto}, m_label{label} {}
   explicit ASTGoto(const std::string &&label)
       : ASTStatement{ASTType::ASTGoto}, m_label{std::move(label)} {}
-  LLVMValue *codegen() override;
+  LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   auto label() const & -> const std::string & { return m_label; }
   virtual void print_node(size_t depth) override;
 };
@@ -704,7 +707,7 @@ public:
                     std::unique_ptr<ASTStatement> block)
       : ASTStatement{ASTType::ASTLabel}, m_name{std::move(name)},
         m_block{std::move(block)} {}
-  LLVMValue *codegen() override;
+  LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   auto name() const & -> const std::string & { return m_name; }
   virtual void print_node(size_t depth) override;
 };
@@ -720,7 +723,7 @@ class ASTReturn : public ASTStatement {
 public:
   ASTReturn(std::unique_ptr<ASTExpr> retval)
       : ASTStatement{ASTType::ASTReturn}, m_retval{std::move(retval)} {}
-  LLVMValue *codegen() override;
+  LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   virtual void print_node(size_t depth) override;
 };
 
@@ -733,7 +736,7 @@ public:
         std::unique_ptr<ASTStatement> else_block)
       : ASTStatement{ASTType::ASTIf}, m_cond{std::move(cond)},
         m_then{std::move(then_block)}, m_else{std::move(else_block)} {}
-  LLVMValue *codegen() override;
+  LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   virtual void print_node(size_t depth) override;
 };
 
@@ -750,7 +753,7 @@ public:
         m_end{std::move(end)}, m_step{std::move(step)}, m_body{std::move(body)}
 
   {}
-  LLVMValue *codegen() override;
+  LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   virtual void print_node(size_t depth) override;
 };
 class ASTWhile : public ASTStatement {
@@ -761,7 +764,7 @@ public:
   ASTWhile(std::unique_ptr<ASTExpr> cond, std::unique_ptr<ASTStatement> body)
       : ASTStatement{ASTType::ASTWhile}, m_cond{std::move(cond)},
         m_body{std::move(body)} {};
-  LLVMValue *codegen() override;
+  LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   virtual void print_node(size_t depth) override;
 };
 
@@ -771,7 +774,7 @@ class ASTRepeat : public ASTStatement {
 public:
   ASTRepeat(std::unique_ptr<ASTStatement> body)
       : ASTStatement{ASTType::ASTRepeat}, m_body{std::move(body)} {}
-  LLVMValue *codegen() override;
+  LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   virtual void print_node(size_t depth) override;
 };
 
@@ -783,7 +786,7 @@ class ASTLoopControl : public ASTStatement {
 public:
   ASTLoopControl(LoopControl control)
       : ASTStatement{ASTType::ASTLoopControl}, m_control{control} {}
-  LLVMValue *codegen() override;
+  LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   auto control_type() const & -> const LoopControl & { return m_control; }
   virtual void print_node(size_t depth) override;
 };
@@ -794,7 +797,7 @@ class ASTDefaultCase : public ASTStatement {
 public:
   ASTDefaultCase(std::unique_ptr<ASTStatement> block)
       : ASTStatement{ASTType::ASTDefaultCase}, m_block{std::move(block)} {}
-  LLVMValue *codegen() override;
+  LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
 
   auto consume_block() -> std::unique_ptr<ASTStatement> {
     auto block = std::move(m_block);
@@ -846,7 +849,7 @@ public:
                 std::vector<std::unique_ptr<ASTStatement>> cases)
       : ASTStatement{ASTType::ASTWordSelect}, m_select{std::move(select)},
         m_cases{std::move(cases)} {}
-  LLVMValue *codegen() override;
+  LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   virtual void print_node(size_t depth) override;
 };
 
@@ -865,7 +868,7 @@ public:
       : ASTStatement{ASTType::ASTWordCase}, m_cmps{}, m_holds_default{false} {
     m_cmps.emplace_back(std::move(min), std::move(max));
   }
-  LLVMValue *codegen() override;
+  LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
 
   // This consumes an ASTDefault and takes its statement block
   explicit ASTWordCase(ASTDefaultCase d_case)
@@ -928,7 +931,7 @@ public:
                   std::vector<std::unique_ptr<ASTStatement>> cases)
       : ASTStatement{ASTType::ASTStringSelect}, m_select{std::move(select)},
         m_cases{std::move(cases)} {}
-  LLVMValue *codegen() override;
+  LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   virtual void print_node(size_t depth) override;
 };
 
@@ -970,7 +973,7 @@ public:
 
   auto holds_default() const & -> const bool & { return m_holds_default; }
 
-  LLVMValue *codegen() override;
+  LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   virtual void print_node(size_t depth) override;
 };
 
@@ -991,7 +994,7 @@ public:
       : ASTStatement{ASTType::ASTTwit}, m_asm_template{std::move(asm_template)},
         m_out_ops{std::move(out_ops)}, m_in_ops{std::move(in_ops)},
         m_clob_regs{std::move(clob_regs)} {}
-  LLVMValue *codegen() override;
+  LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   virtual void print_node(size_t depth) override;
 };
 
@@ -1003,7 +1006,7 @@ class ASTInterruptControl : public ASTStatement {
 public:
   ASTInterruptControl(InterruptDelta delta)
       : ASTStatement{ASTType::ASTInterruptControl}, m_delta{delta} {}
-  LLVMValue *codegen() override;
+  LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   auto control_type() const & -> const InterruptDelta & { return m_delta; }
   virtual void print_node(size_t depth) override;
 };
@@ -1020,7 +1023,7 @@ public:
   ASTStatementList(std::vector<std::unique_ptr<ASTStatement>> statements)
       : ASTStatement{ASTType::ASTStatementList},
         m_statements{std::move(statements)} {}
-  LLVMValue *codegen() override;
+  LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   void add_statement(std::unique_ptr<ASTStatement> statement) {
     m_statements.push_back(std::move(statement));
   }
@@ -1030,7 +1033,7 @@ public:
 class ASTNop : public ASTStatement {
 public:
   ASTNop() : ASTStatement{ASTType::ASTNop} {}
-  LLVMValue *codegen() override;
+  LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   virtual void print_node(size_t depth) override;
 };
 
@@ -1042,6 +1045,6 @@ public:
   ASTExpressionStatement(std::unique_ptr<ASTExpr> expr)
       : ASTStatement{ASTType::ASTExpressionStatement}, m_expr{std::move(expr)} {
   }
-  LLVMValue *codegen() override;
+  LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   virtual void print_node(size_t depth) override;
 };
