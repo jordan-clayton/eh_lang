@@ -197,7 +197,22 @@ LLVMExprCodegen ASTGlobalIdentifier::codegen(Llctx &ctx) {
 //
 // ** similarly for the Address operator -> this needs to be handled
 // differently (i.e. don't CreateLoad/CreateGEP).
+//
+//
+// TODO: factor out the top part of this method into a static function
+// --The symbol table lookup behavior is identical to what's needed for
+//   address-of unary codegen.
 LLVMExprCodegen ASTVariableExpr::codegen(Llctx &ctx) {
+
+  // See below: I'm not particularly enthused to the implementation
+  // decisions thus far for how to resolve this.
+  //
+  // ** It may be better to wrap using std::optional, at least for ExprKind.
+  // Rather than relying on nullptr to indicate "missing"
+  //
+  // ** or, return the iterator and do checking in codegen.
+  auto foreign_kind = ExprKind::Foreign;
+
   // TODO: come back and correct this if there are semantics for how to resolve
   // autovars/extrns that have identical names
   // More research is required--at this time I haven't found explicit semantics
@@ -228,15 +243,43 @@ LLVMExprCodegen ASTVariableExpr::codegen(Llctx &ctx) {
     //
     auto extern_kind = ctx.visible_extern_kind(m_name);
 
-    // If we have an extern kind,
     if (extern_kind) {
-      // Check the extern table and set accordingly.
-      var = ctx.get_extern(m_name);
-      kind = ctx.get_extern_kind(m_name);
+      // I'm not -completely- married to this decision yet--the foreign
+      // identifier tracking may be eliminated, but for now I think it's
+      // probably somewhat reasonable to keep here.
+
+      // If it's local to the module, then check the local table.
+      if (*extern_kind == ExternIdKind::Local) {
+        // Check the extern table and set accordingly.
+        // --> I think this might actually be incorrect; I'm not fully sure
+        // here.
+        var = ctx.get_extern(m_name);
+        kind = ctx.get_extern_kind(m_name);
+        // Otherwise, treat it as foreign linkage.
+      } else {
+        var = ctx.get_foreign(m_name);
+        kind = &foreign_kind;
+      }
+    }
+  }
+
+  // Last try -> check functions and if it's there, treat as a word pointer.
+  // There's no need to call GEP, since the address is the value.
+  if (!var) {
+    auto try_fn = ctx.get_function(m_name);
+
+    // If it -is- a function, just return its address and let it be treated as a
+    // pointer.
+    if (try_fn) {
+      LLVMExprCodegen ret;
+      ret.val = try_fn;
+      ret.kind = ExprKind::Pointer;
+      return ret;
     }
   }
 
   if (!var) {
+
     // This indicates a use before declare issue, which is a semantic error.
     // (or a "wrote a function name instead of a variable-variable")
     //
@@ -269,7 +312,8 @@ LLVMExprCodegen ASTVariableExpr::codegen(Llctx &ctx) {
                     ? static_cast<Type *>(Type::getIntNTy(ctx.ctx(), ptr_size))
                     : static_cast<Type *>(Type::getByte8Ty(ctx.ctx()));
 
-    // Then we just use the builder to create a scalar word/byte load.
+    // Then we just use the builder to create a scalar word/byte/foreign ptr
+    // load.
     auto val = ctx.builder().CreateLoad(type, var);
     // Construct a return value struct
     LLVMExprCodegen ret;
@@ -282,11 +326,54 @@ LLVMExprCodegen ASTVariableExpr::codegen(Llctx &ctx) {
   Type *ptr_type;
   auto idx_type = Type::getIntNTy(ctx.ctx(), ptr_size);
   Type *type;
-  if (expr_kind == ExprKind::Pointer) {
-    // WordPointers have the same type as the idx type
+
+  // -> this branching here is -technically- unncessary
+  // ExprKind::Foreign could also just be ExprKind::pointer
+  // --I haven't decided on what to do there.
+  if (expr_kind == ExprKind::Pointer || expr_kind == ExprKind::Foreign) {
+    // WordPointers have the same type as the idx type,
+    // which is the same size as the pointer type.
+    //
+    // For arbitrary foreign identifiers (functions/words/strings),
+    // this just decays to the address of the first element
+    // --string indexing doesn't actually matter here
+    // --but what does matter is knowing that it is a pointer of some type for
+    // dereferencing.
     type = idx_type;
+
+    // I'm not sure whether to make expr_kind ExprKind::Pointer, or just leave
+    // it and handle it elsewhere.
+    // --ExprKind::Foreign may not remain anyway, since it has to be treated as
+    // an opaque word pointer
+    // --For now, and until I get to the point of cleanup, this will do.
+    //
+    // NOTE: this will need to be documented in-case someone wants to extrn an
+    // external constant from another compiled module.
+    // If they use a manifest import that just holds extrn constants, then
+    // the tagged info is known and thus
+    // there's no problem, but if they're not, the default is to assume it's a
+    // pointer. And thus it will need to be dereferenced.
+    //
+    // B(and B-like)'s machinery was such that pointer variables were "cells",
+    // such that -all- identifiers would first need to be loaded to -get- the
+    // actual pointer address value (I believe) before doing any
+    // indexing/dereferencing.
+    // --This implementation skips that by decaying arrays/strings to the
+    // pointer such that they can just be a GEP, introducing this rather
+    // troublesome issue.
+    //
+    // Of what I'll be able to implement of the stdlib, I don't forsee this to
+    // be much of an issue if there -are- scalars in the stdlib; these can be
+    // resolved with a manifest that can eliminate the ambiguity.
+    //
+    // Since I'm working with a completely different linking model here,
+    // this has to be a -best effort- sort of deal, or the alternative is to
+    // adopt a B-style "memory cell that holds a pointer" which will result
+    // in slower code and additional thinking overhead.
+    expr_kind = ExprKind::Pointer;
   } else {
     // Byte pointers are i8;
+    // This -technically- doesn't matter here, since the GEP is zero-indexed.
     type = Type::getInt8Ty(ctx.ctx());
   }
 

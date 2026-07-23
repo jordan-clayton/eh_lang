@@ -30,20 +30,16 @@ using LLVMAllocaInst = llvm::AllocaInst;
 // Pointer = Word pointer (default implied pointer)
 // BytePointer = Strings/Byte indexing
 // Byte = byte (needs casting when rvalue).
-enum ExprKind { Word, Pointer, BytePointer, Byte };
+// Foreign = unknown, treat as a word-pointer.
+enum ExprKind { Word, Pointer, BytePointer, Byte, Foreign };
 
 struct LLVMExprCodegen {
   LLVMValue *val;
   ExprKind kind;
 };
 
-// Not sure yet for this: it can and probably should be pushed down in
-// parsing/codegen.
-// -> if an identifier is called(), then it's treated as a callable.
-// -> it might be possible to be completely agnostic and treat it as an opaque
-// ptr.
-// -> need to look at this further..
-enum class ExternIdKind { Word, Function };
+// This -could- be removed, but it might be handy for resolving weird bugs.
+enum class ExternIdKind { Local, Foreign };
 
 // Proxy object to extract the IR after building.
 class LlvmIr {
@@ -78,6 +74,15 @@ class LlvmCodegenCtx {
   // GLOBAL:
   std::unordered_map<std::string, LLVMValue *> m_named_extern{};
   std::unordered_map<std::string, ExprKind> m_extern_kind{};
+
+  // FOREIGN:
+  // --> These are all treated as ptr.
+  // --> In expressions, the pointer arithmetic is equivalent
+  //     to a WordPointer offset.
+  //
+  // --> This may disappear if it's completely unnecessary.
+  std::unordered_map<std::string, LLVMValue *> m_foreign{};
+
   // This could probably be just Value*(?) but only functions should be in this
   // table.
   //
@@ -91,20 +96,8 @@ class LlvmCodegenCtx {
   std::unordered_map<std::string, LLVMAllocaInst *> m_named_auto{};
   std::unordered_map<std::string, ExprKind> m_auto_kind{};
 
-  // This might be better as an unordered hashset.
-  // Only the names really need to be tracked, but it might make it easier
-  // if some metadata is tracked.
-  // --> or, maybe this should instead be an Auto/Extern to simplify lookups.
-  // Not sure. May just as easily be removed.
-  //
-  // -->> I think an unordered set of names -is- the proper thing to do here.
-  // -->> ASTExtern is most likely to default to treating unknown
-  //      extern identifiers as "functions" and generate an extern function
-  //      prototype.
-  //
-  // -->> If/when looking up visible externs as an identifier to load,
-  //      there will not be a matching extern in the table, and thus will fail
-  //      out as expected.
+  // EXTERN VISIBILITY:
+  // -> this -may- just be able to be a hashset.
   std::unordered_map<std::string, ExternIdKind> m_visible_extern{};
 
 public:
@@ -196,6 +189,15 @@ public:
     auto it = m_extern_kind.find(name);
     if (it != m_extern_kind.end()) {
       return &(it->second);
+    } else {
+      return nullptr;
+    }
+  }
+
+  LLVMValue *get_foreign(const std::string &name) {
+    auto it = m_foreign.find(name);
+    if (it != m_foreign.end()) {
+      return it->second;
     } else {
       return nullptr;
     }
