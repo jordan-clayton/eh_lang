@@ -361,8 +361,12 @@ list : list_element {
   */
 list_element : numeric { $$ = std::move($1); }
              | identifier { 
-               /* This is a variable-expr */
-               auto id = ASTVariableExpr(std::move($1));
+               /* Any previously declared external module
+                  (function/extern) is a valid identifier.
+                  This then has to decay to the appropriate
+                  pointer value.
+               */
+               auto id = ASTGlobalIdentifier(std::move($1));
                $$ = std::make_unique<ASTVariableExpr>(std::move(id));
              }
              | string_constant {

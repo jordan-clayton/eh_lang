@@ -43,7 +43,7 @@ struct LLVMExprCodegen {
 // -> it might be possible to be completely agnostic and treat it as an opaque
 // ptr.
 // -> need to look at this further..
-enum class ExternIdKind { Word, Function, Unknown };
+enum class ExternIdKind { Word, Function };
 
 // Proxy object to extract the IR after building.
 class LlvmIr {
@@ -94,6 +94,17 @@ class LlvmCodegenCtx {
   // This might be better as an unordered hashset.
   // Only the names really need to be tracked, but it might make it easier
   // if some metadata is tracked.
+  // --> or, maybe this should instead be an Auto/Extern to simplify lookups.
+  // Not sure. May just as easily be removed.
+  //
+  // -->> I think an unordered set of names -is- the proper thing to do here.
+  // -->> ASTExtern is most likely to default to treating unknown
+  //      extern identifiers as "functions" and generate an extern function
+  //      prototype.
+  //
+  // -->> If/when looking up visible externs as an identifier to load,
+  //      there will not be a matching extern in the table, and thus will fail
+  //      out as expected.
   std::unordered_map<std::string, ExternIdKind> m_visible_extern{};
 
 public:

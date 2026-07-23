@@ -44,6 +44,7 @@ enum class ASTType {
   ASTGlobalNumber,
   ASTGlobalArray,
   ASTGlobalString,
+  ASTGlobalIdentifier,
   // EXPRESSIONS
   // NOTE: the grammar allows compile-time list literals of arbitrary size and
   // nesting. This node should appear in the global declarations -only-

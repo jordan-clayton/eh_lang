@@ -229,6 +229,18 @@ public:
   virtual void print_node(size_t depth) override;
 };
 
+class ASTGlobalIdentifier : public ASTExpr {
+  std::string m_name;
+
+public:
+  ASTGlobalIdentifier(const std::string &name)
+      : ASTExpr{ASTType::ASTGlobalArray}, m_name{name} {}
+
+  // This has to lookup in the external and function tables to find the correct
+  // value.
+  LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
+};
+
 class ASTGlobalArray : public ASTStatement {
   std::string m_name;
   // The size is going to be the greater of:
