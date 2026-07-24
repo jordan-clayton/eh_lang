@@ -82,6 +82,12 @@ public:
 // * this could be refactored into a visitor, but then that would make
 // retrieving the data more difficult than I care to deal with;
 // * A function return is much easier and clearer.
+// ---
+// TODO: Bring in an IterStack or a std::stack/std::vector for
+//       loopblock context.
+//
+// TODO: Create a small pair-struct to hold BB* for "break" and "next"
+//       (continue) to jump to for loop control.
 class LlvmCodegenCtx {
   // Insofar as I know, there needs to be 1 ctx, 1 module per
   // thread.

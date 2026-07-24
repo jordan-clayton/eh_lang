@@ -1214,10 +1214,13 @@ Value *ASTIf::codegen(Llctx &ctx) {
   return nullptr;
 }
 // TODO: remaining codegen.
+// NOTE: loops need the LoopCtx stack implemented to handle
+// returns/breaks.
 Value *ASTFor::codegen(Llctx &ctx) { return nullptr; }
 // -- ASTWhile should basically be like the if-then-else
 //    Except the then ends with a duplicate cond that jumps
 //    back into the "then" body.
+//
 Value *ASTWhile::codegen(Llctx &ctx) { return nullptr; }
 // Similar idea as ASTWhile, except unconditional branch back into "then".
 Value *ASTRepeat::codegen(Llctx &ctx) { return nullptr; }
@@ -1229,6 +1232,18 @@ Value *ASTStringCase::codegen(Llctx &ctx) { return nullptr; }
 Value *ASTDefaultCase::codegen(Llctx &ctx) { return nullptr; }
 Value *ASTTwit::codegen(Llctx &ctx) { return nullptr; }
 Value *ASTInterruptControl::codegen(Llctx &ctx) { return nullptr; }
-Value *ASTStatementList::codegen(Llctx &ctx) { return nullptr; }
+Value *ASTStatementList::codegen(Llctx &ctx) {
+  for (auto &stmt : m_statements) {
+    stmt->codegen(ctx);
+  }
+  return nullptr;
+}
+// I'm not sure whether to emit a specific kind of "NOP" here or
+// just skip codegen.
+// The only "NOP"s in this language are empty statements.
 Value *ASTNop::codegen(Llctx &ctx) { return nullptr; }
-Value *ASTExpressionStatement::codegen(Llctx &ctx) { return nullptr; }
+Value *ASTExpressionStatement::codegen(Llctx &ctx) {
+  // NOTE: if changing statement Fn signatures to just be void (likely)
+  // just emit the codegen and don't do anything with the val.
+  return (m_expr->codegen(ctx)).val;
+}
