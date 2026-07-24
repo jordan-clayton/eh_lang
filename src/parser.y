@@ -1203,10 +1203,15 @@ value : LMOE value RMOE {
         auto deref = ASTWordDeref(std::move($1), std::move($3));
         $$ = std::make_unique<ASTWordDeref>(std::move(deref));
       }
-        /* byte_name: value { value } */
-        /* Technically, byte_name itself could be an lvalue
-            -> this -may- end up helping resolve the grammar ambiguity I cannot
-               yet find. */
+        /* byte_name: value { value } 
+           Per the semantics of the language, this isn't commutative.
+           The lhs must be a string pointer.
+           --In keeping with the spirit of the language,
+             this will not be enforced.
+
+           --Simple cases like 1{str} is still UB, but
+             will result in correct code.
+        */
       | value LCURLY value RCURLY %prec POSTFIX {
         /* This is ASTStringDeref (byte indexing)
            Per above -> this is the only way to work with bytes from a pointer.

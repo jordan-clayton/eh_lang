@@ -12,8 +12,76 @@
 // Token definitions for Binop/Unop are already included in ast.hpp
 // --they're in ops.hpp if they need to be referenced.
 
+// TODO: look at removing BytePointer from ExprKind
+// if someone supplies a byte-pointer to a binop, the correct thing to
+// do by the language is to offset it in words anyway.
+//
+// Function/Foreign/Word/String are all just pointer.
+// The byte-name{n} operator is the only way to get byte ptr arithmetic.
+
 using namespace llvm;
 using Llctx = LlvmCodegenCtx;
+
+// ------------- UTILITY ------------------------------
+
+// The name conflict resolution isn't really specified and I cannot find a
+// lot which would clarify how to implement this.
+//
+// The function/external is defined to be "first use", and so this will
+// eventually need something clever to produce that.
+//
+// For now, lookups are auto -> (visible) extern -> functions
+
+static std::pair<Value *, ExprKind> lookup_addr(Llctx &ctx,
+                                                const std::string &name) {
+  // Autovars
+  {
+    auto var = ctx.get_auto(name);
+    if (var) {
+      // This will segfault on nullptr kind.
+      // This should -always- be expected to dereference, and if it doesn't,
+      // I've got a bug to fix.
+      return {var, *ctx.get_auto_kind(name)};
+    }
+  }
+
+  // Externs
+  {
+    auto ext_kind = ctx.visible_extern_kind(name);
+    // ASTExpr (is TODO) performs a lookup within the module and
+    // resorts to foreign linkage if the identifier doesn't exist.
+    //
+    if (ext_kind) {
+      if (*ext_kind == ExternIdKind::Local) {
+        auto var = ctx.get_extern(name);
+        assert(var && "ExternKind local recorded but no extern in table.");
+        return {var, *ctx.get_extern_kind(name)};
+      }
+      auto var = ctx.get_foreign(name);
+      assert(var && "Externkind foreign recorded but no extern in table.");
+      return {var, ExprKind::Foreign};
+    }
+  }
+
+  {
+    auto fn = ctx.get_function(name);
+    if (fn) {
+      return {fn, ExprKind::Function};
+    }
+  }
+
+  // This may not necessarily be an error -> it could be an implicit
+  // link with a foreign function.
+  // --It must therefore be left up to the caller of this function to resolve
+  // the ambiguity.
+  return {nullptr, ExprKind::Unknown};
+}
+
+// TODO: refactor all statement pairs here to just use the fncall.
+Type *get_word_type(Llctx &ctx) {
+  auto ptr_size = ctx.mod().getDataLayout().getPointerSizeInBits();
+  return Type::getIntNTy(ctx.ctx(), ptr_size);
+}
 
 //--------------GLOBAL---------------------------------
 // TODO: ASTFnDefn::codegen
@@ -189,206 +257,41 @@ LLVMExprCodegen ASTGlobalIdentifier::codegen(Llctx &ctx) {
   return ret;
 }
 //--------------EXPRESSIONS-----------------------------
-//
-// NOTE: Even though this is a valid lvalue in the ASTFnCall,
-// I think it's probably smartest to avoid trying to emit
-// ASTVariableExpr's codegen since it'll make the decision/lookup logic
-// ludicrous.
-//
-// ** similarly for the Address operator -> this needs to be handled
-// differently (i.e. don't CreateLoad/CreateGEP).
-//
-//
-// TODO: factor out the top part of this method into a static function
-// --The symbol table lookup behavior is identical to what's needed for
-//   address-of unary codegen.
+
 LLVMExprCodegen ASTVariableExpr::codegen(Llctx &ctx) {
-
-  // See below: I'm not particularly enthused to the implementation
-  // decisions thus far for how to resolve this.
-  //
-  // ** It may be better to wrap using std::optional, at least for ExprKind.
-  // Rather than relying on nullptr to indicate "missing"
-  //
-  // ** or, return the iterator and do checking in codegen.
-  auto foreign_kind = ExprKind::Foreign;
-
-  // TODO: come back and correct this if there are semantics for how to resolve
-  // autovars/extrns that have identical names
-  // More research is required--at this time I haven't found explicit semantics
-  // for naming conflicts.
-  //
-  // For now, let it be the case that in practice,
-  // an auto var will always shadow an extern var.
-
-  // NOTE: since extrns are Global pointers and not Alloca,
-  // this has to be Value*
-  Value *var = ctx.get_auto(m_name);
-  auto kind = ctx.get_auto_kind(m_name);
-
-  // If var is nullptr, then check extern.
-  if (!var) {
-    // First assert that they are -both- null
-    // They should be either both pointing, or both null.
-    assert(!kind && "Auto is null but kind is not in ASTVariableExpr codegen.");
-
-    // Check for the ExternIdKind (to make sure it's visible).
-    // --> TODO: revisit this after mild refactor.
-    // -This -does not make sense- and is making the case checking
-    // extremely wiggly.
-    //
-    // -ASTExtern has not yet been implemented.
-    // Finish that before trying to correct this, as the obvious solution will
-    // be made clearer.
-    //
-    auto extern_kind = ctx.visible_extern_kind(m_name);
-
-    if (extern_kind) {
-      // I'm not -completely- married to this decision yet--the foreign
-      // identifier tracking may be eliminated, but for now I think it's
-      // probably somewhat reasonable to keep here.
-
-      // If it's local to the module, then check the local table.
-      if (*extern_kind == ExternIdKind::Local) {
-        // Check the extern table and set accordingly.
-        // --> I think this might actually be incorrect; I'm not fully sure
-        // here.
-        var = ctx.get_extern(m_name);
-        kind = ctx.get_extern_kind(m_name);
-        // Otherwise, treat it as foreign linkage.
-      } else {
-        var = ctx.get_foreign(m_name);
-        kind = &foreign_kind;
-      }
-    }
-  }
-
-  // Last try -> check functions and if it's there, treat as a word pointer.
-  // There's no need to call GEP, since the address is the value.
-  if (!var) {
-    auto try_fn = ctx.get_function(m_name);
-
-    // If it -is- a function, just return its address and let it be treated as a
-    // pointer.
-    if (try_fn) {
-      LLVMExprCodegen ret;
-      ret.val = try_fn;
-      ret.kind = ExprKind::Pointer;
-      return ret;
-    }
-  }
-
-  if (!var) {
-
-    // This indicates a use before declare issue, which is a semantic error.
-    // (or a "wrote a function name instead of a variable-variable")
-    //
-    // This should -probably- still crash the program, but it could return
-    // nullptr.
-    // If this were a jit interpreter, then it would follow to just return
-    // nullptr, but since this is AOT, I think crashing with an appropriate
-    // errormessage (WITH location data and debug when I get there), is the
-    // thing to do.
-    assert(false && "TODO: handle error case for a null variable value in "
-                    "ASTVariableExpr.");
-  }
-
-  // If this does not hold, there is an error in the implementation.
-  // --> i.e. I forgot to add the kind when doing the codegen for one
-  // of the 3 variable types.
-  assert(kind &&
-         "Null Kind pointer in ASTVariableExpr after valid var pointer.");
-
-  // Handle the "Load" based on what the variable is.
-  auto expr_kind = *kind;
-
-  // Move this up here, since it's used in both pointers vs scalars.
-  auto ptr_size = ctx.mod().getDataLayout().getPointerSizeInBits();
-
-  if (expr_kind == ExprKind::Word || expr_kind == ExprKind::Byte) {
-
-    // Get the type and upcast.
-    auto type = (expr_kind == ExprKind::Word)
-                    ? static_cast<Type *>(Type::getIntNTy(ctx.ctx(), ptr_size))
-                    : static_cast<Type *>(Type::getByte8Ty(ctx.ctx()));
-
-    // Then we just use the builder to create a scalar word/byte/foreign ptr
-    // load.
-    auto val = ctx.builder().CreateLoad(type, var);
-    // Construct a return value struct
-    LLVMExprCodegen ret;
-    ret.val = val;
-    ret.kind = expr_kind;
-    return ret;
-  }
-
-  // Otherwise, we have a pointer.
-  Type *ptr_type;
-  auto idx_type = Type::getIntNTy(ctx.ctx(), ptr_size);
-  Type *type;
-
-  // -> this branching here is -technically- unncessary
-  // ExprKind::Foreign could also just be ExprKind::pointer
-  // --I haven't decided on what to do there.
-  if (expr_kind == ExprKind::Pointer || expr_kind == ExprKind::Foreign) {
-    // WordPointers have the same type as the idx type,
-    // which is the same size as the pointer type.
-    //
-    // For arbitrary foreign identifiers (functions/words/strings),
-    // this just decays to the address of the first element
-    // --string indexing doesn't actually matter here
-    // --but what does matter is knowing that it is a pointer of some type for
-    // dereferencing.
-    type = idx_type;
-
-    // I'm not sure whether to make expr_kind ExprKind::Pointer, or just leave
-    // it and handle it elsewhere.
-    // --ExprKind::Foreign may not remain anyway, since it has to be treated as
-    // an opaque word pointer
-    // --For now, and until I get to the point of cleanup, this will do.
-    //
-    // NOTE: this will need to be documented in-case someone wants to extrn an
-    // external constant from another compiled module.
-    // If they use a manifest import that just holds extrn constants, then
-    // the tagged info is known and thus
-    // there's no problem, but if they're not, the default is to assume it's a
-    // pointer. And thus it will need to be dereferenced.
-    //
-    // B(and B-like)'s machinery was such that pointer variables were "cells",
-    // such that -all- identifiers would first need to be loaded to -get- the
-    // actual pointer address value (I believe) before doing any
-    // indexing/dereferencing.
-    // --This implementation skips that by decaying arrays/strings to the
-    // pointer such that they can just be a GEP, introducing this rather
-    // troublesome issue.
-    //
-    // Of what I'll be able to implement of the stdlib, I don't forsee this to
-    // be much of an issue if there -are- scalars in the stdlib; these can be
-    // resolved with a manifest that can eliminate the ambiguity.
-    //
-    // Since I'm working with a completely different linking model here,
-    // this has to be a -best effort- sort of deal, or the alternative is to
-    // adopt a B-style "memory cell that holds a pointer" which will result
-    // in slower code and additional thinking overhead.
-    expr_kind = ExprKind::Pointer;
-  } else {
-    // Byte pointers are i8;
-    // This -technically- doesn't matter here, since the GEP is zero-indexed.
-    type = Type::getInt8Ty(ctx.ctx());
-  }
-
-  auto zero = ConstantInt::get(idx_type, 0);
-
-  // Get a pointer to the first element.
-  // NOTE: the InBounds contract is not enforced by llvm.
-  // An incorrect program indexing out of bounds is UB, and optimization passes
-  // will make this difficult to differentiate between an implementation error
-  // and a genuine program error.
-  // --i.e. test on correct programs to make sure -this- works correctly.
-  auto val = ctx.builder().CreateInBoundsGEP(type, var, {zero});
+  // Perform the lookup
+  auto pair = lookup_addr(ctx, m_name);
+  // If it's unknown, then this is considered a semantic violation
+  // since this codegen is called up during rvalue evaluation.
   LLVMExprCodegen ret;
-  ret.val = val;
-  ret.kind = expr_kind;
+  ret.kind = pair.second;
+  switch (pair.second) {
+  case ExprKind::Word: {
+    // Create a word load.
+    auto ptr_size = ctx.mod().getDataLayout().getPointerSizeInBits();
+    auto type = Type::getIntNTy(ctx.ctx(), ptr_size);
+    ret.val = ctx.builder().CreateLoad(type, pair.first);
+    break;
+  }
+  case ExprKind::Byte: {
+    // Create a byte load.
+    auto type = Type::getInt8Ty(ctx.ctx());
+    ret.val = ctx.builder().CreateLoad(type, pair.first);
+    break;
+  }
+  case ExprKind::Unknown: {
+    assert(false && "TODO: proper error handling for use-before-declare.");
+  }
+  default:
+    // Pointer(/Function)/BytePointer/Foreign/ all just return the address.
+    // A foreign extern identifier is -assumed- to be a word,
+    // but is only evaluated as such in an rvalue context.
+    {
+      ret.val = pair.first;
+      break;
+    }
+  }
+
   return ret;
 }
 
@@ -437,9 +340,9 @@ LLVMExprCodegen ASTExprList::codegen(Llctx &ctx) {
       break;
     }
     default:
-      assert(false &&
-             "TODO: Fix parser.y, byte constants should never appear in "
-             "global init lists.");
+      assert(false && "TODO: Fix parser.y, byte/foreign/unknown constants "
+                      "should never appear in "
+                      "global init lists.");
     }
 
     arr_values[i] = init_val;
@@ -472,17 +375,486 @@ LLVMExprCodegen ASTUnaryop::codegen(Llctx &ctx) { return LLVMExprCodegen(); }
 // --i.e. test on correct programs first to make sure the implementation is
 // correct.
 //
-// TODO: ASTWordDeref::codegen
-LLVMExprCodegen ASTWordDeref::codegen(Llctx &ctx) { return LLVMExprCodegen(); }
-// TODO ASTStringDeref::codegen
-LLVMExprCodegen ASTStringDeref::codegen(Llctx &ctx) {
-  return LLVMExprCodegen();
+//
+// TODO: factor out the bulk of this, up to the GEP
+// into another method that can be called.
+// Codegen finishes off the loading, but
+//
+// the address operator/PreIncDec need to be able to get the address.
+
+Value *ASTWordDeref::address(Llctx &ctx) {
+  // Get the dereferencing type for the GEP and the load.
+  // TODO: this could probably be factored into a utility function,
+  // since it's used pretty much everywhere.
+  // Get the target's "word" size.
+  auto ptr_size = ctx.mod().getDataLayout().getPointerSizeInBits();
+  // Get the LLVM repr for said word.
+  auto type = Type::getIntNTy(ctx.ctx(), ptr_size);
+
+  // Evaluate both halves
+  auto rhs = m_rhs->codegen(ctx);
+  auto lhs = m_lhs->codegen(ctx);
+
+  // Check which half is the absolute pointer.
+  // If -both- are pointer, pick the LHS.
+
+  // For foreign identifiers that -are- pointers,
+  // I think it has to be the case that if the address is required,
+  // it should have to be &id, specifically.
+  bool rhs_has_ptr = false;
+  switch (rhs.kind) {
+  case ExprKind::Pointer:
+  case ExprKind::BytePointer: {
+    rhs_has_ptr = true;
+    break;
+  }
+  case ExprKind::Foreign: {
+    // Create a load instruction.
+    rhs.val = ctx.builder().CreateLoad(type, rhs.val);
+    rhs.kind = ExprKind::Word;
+  }
+  case ExprKind::Function:
+    assert(
+        false &&
+        "TODO: Handle error when trying to supply fn address in array deref.");
+  default:
+    break;
+  }
+
+  // If the lhs has a foreign identifier -used- on the lhs,
+  // it can be assumed to -be- a pointer only if the rhs isn't a pointer.
+  bool lhs_has_ptr = false;
+  switch (lhs.kind) {
+  case ExprKind::Pointer:
+  case ExprKind::BytePointer: {
+    lhs_has_ptr = true;
+    break;
+  }
+
+  case ExprKind::Foreign: {
+    // If the rhs a constant value, then assume a foreign identifier
+    // is being used as a pointer here.
+    // If it's -not-, then, it gets loaded as a scalar.
+    lhs_has_ptr = !rhs_has_ptr;
+    // If the lhs is decided to not be a pointer, it needs to be loaded.
+    if (!lhs_has_ptr) {
+      lhs.val = ctx.builder().CreateLoad(type, lhs.val);
+      lhs.kind = ExprKind::Word;
+    }
+  }
+
+  case ExprKind::Function:
+    assert(
+        false &&
+        "TODO: Handle error when trying to supply fn address in array deref.");
+  default:
+    break;
+  }
+
+  // For storing the GEP
+  Value *addr;
+
+  // RHS and only rhs has ptr
+  if (!lhs_has_ptr && rhs_has_ptr) {
+    addr = ctx.builder().CreateInBoundsGEP(type, rhs.val, lhs.val);
+  } // Otherwise: either lhs & rhs, lhs, or neither have ptr.
+    // treat the lhs as the abs pointer.
+    // (supplying two words is UB).
+  else {
+    // If the lhs is not a pointer, promote it to one with a bitcast.
+    // NOTE: this behavior does need to be documented.
+    // For cases where a pointer is stored in a word array, it's
+    // not known whether the stored word is actually a pointer.
+    // These need to be on the LHS of the expression.
+    // i.e. cases like 1[arr[n]], when arr[n] dereferences to another pointer
+    //      have to be written arr[n][1] to work out correctly.
+    //      It's not possible without a type system, or bidirectional
+    //      address-symbol mapping (which would be ludicrous) to be
+    //      able to resolve that ambiguity.
+    Value *ptr;
+    if (!lhs_has_ptr) {
+      auto ptr_type = ctx.builder().getPtrTy();
+      ptr = ctx.builder().CreateIntToPtr(lhs.val, ptr_type);
+    } else {
+      ptr = lhs.val;
+    }
+
+    addr = ctx.builder().CreateInBoundsGEP(type, ptr, rhs.val);
+  }
+
+  return addr;
 }
 
-// TODO ASTPreIncDec::codegen
-LLVMExprCodegen ASTPreIncDec::codegen(Llctx &ctx) { return LLVMExprCodegen(); }
-// TODO ASTPostIncDec::codegen
-LLVMExprCodegen ASTPostIncDec::codegen(Llctx &ctx) { return LLVMExprCodegen(); }
+LLVMExprCodegen ASTWordDeref::codegen(Llctx &ctx) {
+  // Get the dereferencing type for the GEP and the load.
+  // TODO: this could probably be factored into a utility function,
+  // since it's used pretty much everywhere.
+  // Get the target's "word" size.
+  auto ptr_size = ctx.mod().getDataLayout().getPointerSizeInBits();
+  // Get the LLVM repr for said word.
+  auto type = Type::getIntNTy(ctx.ctx(), ptr_size);
+
+  auto addr = address(ctx);
+
+  // Create the load
+  auto load = ctx.builder().CreateLoad(type, addr);
+
+  // The load produces a "Word" as far as this array dereference is concerned.
+  // See above NOTE.
+  LLVMExprCodegen ret;
+  ret.val = load;
+  ret.kind = ExprKind::Word;
+  return ret;
+}
+// TODO ASTStringDeref::codegen
+LLVMExprCodegen ASTStringDeref::codegen(Llctx &ctx) {
+
+  // Get the dereferencing type.
+  auto type = Type::getInt8Ty(ctx.ctx());
+
+  // Get the Word dereferncing type in-case one of the sides is foreign
+  auto ptr_size = ctx.mod().getDataLayout().getPointerSizeInBits();
+  auto word_type = Type::getIntNTy(ctx.ctx(), ptr_size);
+
+  // Some of this can probably be factored out, since the behavior
+  // is similar to the ASTWordDeref and the GEP only differs on type.
+
+  // Evaluate both halves
+  auto rhs = m_rhs->codegen(ctx);
+  auto lhs = m_lhs->codegen(ctx);
+
+  // Check which half is the absolute pointer.
+  // If -both- are pointer, pick the LHS.
+
+  // For foreign identifiers that -are- pointers,
+  // I think it has to be the case that if the address is required,
+  // it should have to be &id, specifically.
+  bool rhs_has_ptr = false;
+  switch (rhs.kind) {
+  case ExprKind::Pointer:
+  case ExprKind::BytePointer: {
+    rhs_has_ptr = true;
+    break;
+  }
+  case ExprKind::Foreign: {
+    // Create a load instruction.
+    rhs.val = ctx.builder().CreateLoad(word_type, rhs.val);
+    rhs.kind = ExprKind::Word;
+  }
+
+  case ExprKind::Function:
+    assert(
+        false &&
+        "TODO: Handle error when trying to supply fn address in string deref.");
+  default:
+    break;
+  }
+
+  // If the lhs has a foreign identifier -used- on the lhs,
+  // it can be assumed to -be- a pointer only if the rhs isn't a pointer.
+  bool lhs_has_ptr = false;
+  switch (lhs.kind) {
+  case ExprKind::Pointer:
+  case ExprKind::BytePointer: {
+    lhs_has_ptr = true;
+    break;
+  }
+
+  case ExprKind::Foreign: {
+    lhs_has_ptr = !rhs_has_ptr;
+    // If the lhs is decided to not be a pointer, it needs to be loaded as a
+    // word.
+    if (!lhs_has_ptr) {
+      lhs.val = ctx.builder().CreateLoad(word_type, lhs.val);
+      lhs.kind = ExprKind::Word;
+    }
+  }
+
+  case ExprKind::Function:
+    assert(
+        false &&
+        "TODO: Handle error when trying to supply fn address in string deref.");
+  default:
+    break;
+  }
+
+  // For storing the GEP
+  Value *addr;
+
+  // This is actually a semantic violation of the language, but
+  // semantic rules aren't enforced by the compiler (for the most part),
+  // so this can usually result in proper code.
+  if (!lhs_has_ptr && rhs_has_ptr) {
+    addr = ctx.builder().CreateInBoundsGEP(type, rhs.val, lhs.val);
+  } else {
+    // Like the NOTE above: 1{arr[n]} is ambiguous if arr[n] resolves to a
+    // string pointer. However: since the language explicitly states the lhs
+    // must be the string pointer, 1{arr[n]} is strictly wrong and will result
+    // in incorrect code.
+
+    Value *ptr;
+    // If the LHS is not explicitly a string ptr (it could be a word in an
+    // array) promote it to one.
+    if (!lhs_has_ptr) {
+      auto ptr_type = ctx.builder().getPtrTy();
+      ptr = ctx.builder().CreateIntToPtr(lhs.val, ptr_type);
+    } else {
+      ptr = lhs.val;
+    }
+
+    addr = ctx.builder().CreateInBoundsGEP(type, ptr, rhs.val);
+  }
+
+  // Create the load
+  auto load = ctx.builder().CreateLoad(type, addr);
+
+  // This dereference produces a byte.
+  LLVMExprCodegen ret;
+  ret.val = load;
+  ret.kind = ExprKind::Byte;
+  return ret;
+}
+
+// NOTE: the above byte/string dereference impls should have
+// most of what's there factored out (i.e.) functions that return the computed
+// address.
+//
+// --These need to do -some- level of expr checking:
+//   --Word/String Deref -> (above note) -> create load -> create add -> create
+//   store and such.
+//   --VariableExpr -> symbol table lookup (factor out of VariableExpr), then
+//     same as above.
+//
+//   --Otherwise: is undefined -> codegen() -> create load ... and so on.
+//
+//   NOTE: a fair amount of this could could be factored out into a function.
+//   The only differing behavior between pre and Post is that Post requires to
+//   return a subtraction.
+//   -- For now, just kung-fu copy-paste the code.
+LLVMExprCodegen ASTPreIncDec::codegen(Llctx &ctx) {
+  // These are only valid on lvalues/names: ASTWordDeref, ASTVariableExpr,
+  // (ASTStringDeref is a byte-name).
+
+  // Check the semantics by interrogating the type.
+  auto ast_type = m_variable->type();
+  if (ast_type != ASTType::ASTWordDeref && ast_type != ASTType::ASTVariableExpr)
+    assert(false && "TODO: implement error handling for lvalue invariant "
+                    "violation in ASTPreIncDec.");
+
+  LLVMExprCodegen ret;
+  ret.kind = ExprKind::Word;
+
+  // For loading/Constants.
+  auto ptr_size = ctx.mod().getDataLayout().getPointerSizeInBits();
+  auto type = Type::getIntNTy(ctx.ctx(), ptr_size);
+  auto byte_type = Type::getInt8Ty(ctx.ctx());
+
+  int diff = (m_inc_type == IncrementType::Increment) ? 1 : -1;
+
+  if (ast_type == ASTType::ASTWordDeref) {
+    auto pre_incr = ConstantInt::get(type, diff, true, false);
+    ASTWordDeref &arr = *static_cast<ASTWordDeref *>(m_variable.get());
+    // Get the address.
+    auto addr = arr.address(ctx);
+    // Create a load
+    // & Create an add/sub (+- 1)
+    ret.val =
+        ctx.builder().CreateAdd(ctx.builder().CreateLoad(type, addr), pre_incr);
+
+    // Create a store
+    ctx.builder().CreateStore(ret.val, addr);
+    // Return the add/sub
+    return ret;
+  }
+
+  ASTVariableExpr &var = *static_cast<ASTVariableExpr *>(m_variable.get());
+  // Figure out -what- it is first.
+  auto lookup = lookup_addr(ctx, var.name());
+
+  // If it's a Word/Byte/Foreign, the logic remains as per above.
+  // If it's Pointer/StringPointer, bump the address (GEP)
+  switch (lookup.second) {
+  case ExprKind::Foreign:
+  case ExprKind::Word: {
+    auto pre_incr = ConstantInt::get(type, diff, true, false);
+    ret.val = ctx.builder().CreateAdd(
+        ctx.builder().CreateLoad(type, lookup.first), pre_incr);
+    ctx.builder().CreateStore(ret.val, lookup.first);
+    break;
+  }
+
+  case ExprKind::Byte: {
+    auto pre_incr = ConstantInt::get(byte_type, diff, true, false);
+    // Perform byte arithmetic.
+    ret.val = ctx.builder().CreateAdd(
+        ctx.builder().CreateLoad(byte_type, lookup.first), pre_incr);
+    ctx.builder().CreateStore(ret.val, lookup.first);
+    break;
+  }
+
+  // At the moment I'm a little stumped for how to solve this well.
+  // Insofar as I know, arr++, ++arr, etc. are and were completely valid,
+  //
+  // and that arr++ would effectively already have the "pointer arithmetic"
+  // baked in to the representation (i.e. Addresses point to words and not the
+  // starting byte).
+  //
+  //
+  // TODO: come back to this once a solution has been fully reasoned out.
+  case ExprKind::Pointer: {
+    assert(
+        false &&
+        "TODO: figure out how to actually handle arrays/strings in PreIncDec");
+    // auto pre_incr = ConstantInt::get(type, diff, true, false);
+    // ret.val = ctx.builder().CreateInBoundsGEP(type, lookup.first,
+    // {pre_incr}); Update the symbol table, oh wait... crap.
+  }
+  // See above TODO. This probably should just be treated as illegal.
+  // At this time I don't have enough information to conclusively implement how
+  // this should result in invalid code, lol.
+  //
+  // Assuming the pointer semantics are such that "pointers" point to words
+  // and only words, an expression like str++ would have most likely have
+  // resulted in an invalid program.
+  //
+  // Since the allocation for this is like the above "Pointer" --likely to be
+  // "Array" I think this should explicitly result in an error that prevents
+  // codegen--since it's a lot more work to try and replicate the (likely) UB.
+  case ExprKind::BytePointer: {
+    assert(
+        false &&
+        "TODO: figure out how to actually handle arrays/strings in PreIncDec");
+    // auto pre_incr = ConstantInt::get(type, diff, true, false);
+    // ret.val =
+    //     ctx.builder().CreateInBoundsGEP(byte_type, lookup.first, {pre_incr});
+  }
+  // This is rvalue and is thus invalid.
+  case ExprKind::Function:
+    assert(false &&
+           "TODO: handle error for function identifer supplied to preinc/dec.");
+  default:
+    assert(false && "TODO: handle error for use-before-declare in PreIncDec.");
+  }
+
+  return ret;
+}
+
+// TODO: Once the above method gets factored out into a function,
+// replace it and do the subtraction.
+LLVMExprCodegen ASTPostIncDec::codegen(Llctx &ctx) {
+  // These are only valid on lvalues/names: ASTWordDeref, ASTVariableExpr,
+  // (ASTStringDeref is a byte-name).
+
+  // Check the semantics by interrogating the type.
+  auto ast_type = m_variable->type();
+  if (ast_type != ASTType::ASTWordDeref && ast_type != ASTType::ASTVariableExpr)
+    assert(false && "TODO: implement error handling for lvalue invariant "
+                    "violation in ASTPreIncDec.");
+
+  LLVMExprCodegen ret;
+  ret.kind = ExprKind::Word;
+
+  // For loading/Constants.
+  auto ptr_size = ctx.mod().getDataLayout().getPointerSizeInBits();
+  auto type = Type::getIntNTy(ctx.ctx(), ptr_size);
+  auto byte_type = Type::getInt8Ty(ctx.ctx());
+
+  int diff = (m_inc_type == IncrementType::Increment) ? 1 : -1;
+
+  if (ast_type == ASTType::ASTWordDeref) {
+    auto pre_incr = ConstantInt::get(type, diff, true, false);
+    ASTWordDeref &arr = *static_cast<ASTWordDeref *>(m_variable.get());
+    // Get the address.
+    auto addr = arr.address(ctx);
+    // Create a load
+    // & Create an add/sub (+- 1)
+    ret.val =
+        ctx.builder().CreateAdd(ctx.builder().CreateLoad(type, addr), pre_incr);
+
+    // Create a store
+    ctx.builder().CreateStore(ret.val, addr);
+    // Return the add/sub
+    return ret;
+  }
+
+  ASTVariableExpr &var = *static_cast<ASTVariableExpr *>(m_variable.get());
+  // Figure out -what- it is first.
+  auto lookup = lookup_addr(ctx, var.name());
+
+  // If it's a Word/Byte/Foreign, the logic remains as per above.
+  // If it's Pointer/StringPointer, bump the address (GEP)
+  switch (lookup.second) {
+
+  case ExprKind::Foreign:
+  case ExprKind::Word: {
+    auto pre_incr = ConstantInt::get(type, diff, true, false);
+    ret.val = ctx.builder().CreateAdd(
+        ctx.builder().CreateLoad(type, lookup.first), pre_incr);
+    ctx.builder().CreateStore(ret.val, lookup.first);
+
+    // Subtract the (signed) offset before returning.
+    ret.val = ctx.builder().CreateSub(ret.val, pre_incr);
+    break;
+  }
+
+  case ExprKind::Byte: {
+    auto pre_incr = ConstantInt::get(byte_type, diff, true, false);
+    // Perform byte arithmetic.
+    ret.val = ctx.builder().CreateAdd(
+        ctx.builder().CreateLoad(byte_type, lookup.first), pre_incr);
+    ctx.builder().CreateStore(ret.val, lookup.first);
+
+    // Subtract the (signed) offset before returning.
+    ret.val = ctx.builder().CreateSub(ret.val, pre_incr);
+    break;
+  }
+
+  // At the moment I'm a little stumped for how to solve this well.
+  // Insofar as I know, arr++, ++arr, etc. are and were completely valid,
+  //
+  // and that arr++ would effectively already have the "pointer arithmetic"
+  // baked in to the representation (i.e. Addresses point to words and not the
+  // starting byte).
+  //
+  //
+  // TODO: come back to this once a solution has been fully reasoned out.
+  case ExprKind::Pointer: {
+    assert(
+        false &&
+        "TODO: figure out how to actually handle arrays/strings in PreIncDec");
+    // auto pre_incr = ConstantInt::get(type, diff, true, false);
+    // ret.val = ctx.builder().CreateInBoundsGEP(type, lookup.first,
+    // {pre_incr}); Update the symbol table, oh wait... crap.
+  }
+  // See above TODO. This probably should just be treated as illegal.
+  // At this time I don't have enough information to conclusively implement how
+  // this should result in invalid code, lol.
+  //
+  // Assuming the pointer semantics are such that "pointers" point to words
+  // and only words, an expression like str++ would have most likely have
+  // resulted in an invalid program.
+  //
+  // Since the allocation for this is like the above "Pointer" --likely to be
+  // "Array" I think this should explicitly result in an error that prevents
+  // codegen--since it's a lot more work to try and replicate the (likely) UB.
+  case ExprKind::BytePointer: {
+    assert(
+        false &&
+        "TODO: figure out how to actually handle arrays/strings in PreIncDec");
+    // auto pre_incr = ConstantInt::get(type, diff, true, false);
+    // ret.val =
+    //     ctx.builder().CreateInBoundsGEP(byte_type, lookup.first, {pre_incr});
+  }
+  // This is rvalue and is thus invalid.
+  case ExprKind::Function:
+    assert(false &&
+           "TODO: handle error for function identifer supplied to preinc/dec.");
+  default:
+    assert(false && "TODO: handle error for use-before-declare in PreIncDec.");
+  }
+
+  return ret;
+}
 
 // TODO ASTFnCall::codegen --> slightly tricky, need to handle lvalues.
 // -> promote ASTWordDeref to a pointer callable (IntToPtr).
@@ -673,13 +1045,181 @@ Value *ASTStringVariable::codegen(Llctx &ctx) {
   return alloca;
 }
 
+Value *ASTGoto::codegen(Llctx &ctx) {
+  auto block = ctx.get_goto_block(m_label);
+  assert(block && "TODO: handle error for goto use-before-label.");
+  // Create an unconditional branch (jump) to the goto block.
+  ctx.builder().CreateBr(block);
+
+  return nullptr;
+}
+
+Value *ASTLabel::codegen(Llctx &ctx) {
+  // Create the start of another "basic block" with insertion point,
+  // then place in the Llctx for lookup.
+  auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
+  assert(
+      parent_fn &&
+      "TODO: Figure out why the heck ASTLabel exists outside of a function.");
+  auto bb = BasicBlock::Create(ctx.ctx(), m_name, parent_fn);
+  // Create an unconditional branch to the block.
+  ctx.builder().CreateBr(bb);
+  ctx.builder().SetInsertPoint(bb);
+  // Add the goto to the Llctx.
+  ctx.add_goto_label(m_name, bb);
+
+  return nullptr;
+}
+
+// I'm not quite sure yet whether all functions
+// should return the equivalent of void*
+//
+// and then cast on assignment.
+// OR, whether all function returns should instead return
+// a scalar (i.e. Bitcast to size_t here), and then bitcast to what it needs
+// to be, higher up in the tree.
+Value *ASTReturn::codegen(Llctx &ctx) {
+  Value *ret_val;
+  auto type = get_word_type(ctx);
+
+  // If it's an empty return, treat it as "undefined."
+  if (!m_retval) {
+    ret_val = UndefValue::get(type);
+  } else {
+    // Otherwise, evaluate the expression, find out what it is, and bitcast it.
+    auto eval = m_retval->codegen(ctx);
+    switch (eval.kind) {
+    case ExprKind::Pointer:
+    case ExprKind::BytePointer: {
+      // Cast pointer to int.
+      ret_val = ctx.builder().CreatePtrToInt(eval.val, type);
+      break;
+    }
+    case ExprKind::Byte: {
+      // Zero-sign-extended byte.
+      // Bytes have to be "right-aligned" in a word, which here is being
+      // interpreted to mean zero-extended, like as are done with shifts.
+      ret_val = ctx.builder().CreateZExt(eval.val, type);
+      break;
+    }
+    case ExprKind::Word: {
+      ret_val = eval.val;
+      break;
+    }
+
+    // Since it isn't clear whether a foreign identifier is an array pointer
+    // or a plain scalar, the default is to just treat it as a "word" and load
+    // it when it appears as rvalue.
+    //
+    // If instead the -address- is being returned, for a foreign identifier,
+    // then it must be explicitly stated using &var;
+    case ExprKind::Foreign: {
+      ret_val = ctx.builder().CreateLoad(type, eval.val);
+    }
+    default:
+      // ExprKind::Function/Unknown are genuine bugs and shouldn't appear here.
+      assert(false && "TODO: Sus out bugs and then determine how to handle "
+                      "invalid ExprKind in ASTReturn. ");
+    }
+  }
+
+  return nullptr;
+}
+
+Value *ASTIf::codegen(Llctx &ctx) {
+  auto type = get_word_type(ctx);
+  auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
+  assert(false && "An if statement can only appear within a function.");
+
+  auto then = BasicBlock::Create(ctx.ctx(), "then", parent_fn);
+  auto merge = BasicBlock::Create(ctx.ctx(), "merge", parent_fn);
+
+  // TODO: factor this cond-eval -> cond * out into a function pls,
+  // so it can be called by ASTWhile and ASTFor as necessary.
+
+  // Create the "cond"/cmp test.
+  auto cond_eval = m_cond->codegen(ctx);
+  // This is a "check for nonzero" to get i1 (boolean)
+
+  Value *cond;
+  switch (cond_eval.kind) {
+  case ExprKind::Pointer:
+  case ExprKind::BytePointer: {
+    // Cast pointer to int.
+    cond = ctx.builder().CreatePtrToInt(cond_eval.val, type);
+    break;
+  }
+  case ExprKind::Byte: {
+    // Zero-sign-extended byte.
+    // Bytes have to be "right-aligned" in a word, which here is being
+    // interpreted to mean zero-extended, like as are done with shifts.
+    cond = ctx.builder().CreateZExt(cond_eval.val, type);
+    break;
+  }
+  case ExprKind::Word: {
+    cond = cond_eval.val;
+    break;
+  }
+
+  // Since it isn't clear whether a foreign identifier is an array pointer
+  // or a plain scalar, the default is to just treat it as a "word" and load
+  // it when it appears as rvalue.
+  //
+  // If instead the -address- is being returned, for a foreign identifier,
+  // then it must be explicitly stated using &var;
+  case ExprKind::Foreign: {
+    cond = ctx.builder().CreateLoad(type, cond_eval.val);
+  }
+
+  default:
+    // ExprKind::Function/Unknown are genuine bugs and shouldn't appear here.
+    assert(false && "TODO: Sus out bugs and then determine how to handle "
+                    "invalid ExprKind in ASTIf. ");
+  }
+
+  // Create the test.
+  cond = ctx.builder().CreateICmpNE(cond, ConstantInt::get(type, 0));
+
+  // Handle "else"
+  if (m_else) {
+    auto else_bb = BasicBlock::Create(ctx.ctx(), "else", parent_fn);
+    // Create the if-then-else branch
+    ctx.builder().CreateCondBr(cond, then, else_bb);
+    // Write the else code.
+    ctx.builder().SetInsertPoint(else_bb);
+    m_else->codegen(ctx);
+
+    // If the else block doesn't result in a return,
+    // create an unconditional branch to the "merge"
+    // to continue the function.
+    if (!else_bb->getTerminator())
+      ctx.builder().CreateBr(merge);
+  }
+  // No else block, just create a branch to then/merge
+  else {
+    ctx.builder().CreateCondBr(cond, then, merge);
+  }
+
+  // Write the "then" code.
+  ctx.builder().SetInsertPoint(then);
+  m_then->codegen(ctx);
+
+  // If there's no early return in the "then" block, branch to the "merge"
+  // to continue computation.
+  if (!then->getTerminator())
+    ctx.builder().CreateBr(merge);
+
+  // Set the builder to point to the "merge" block for the rest of the function.
+  ctx.builder().SetInsertPoint(merge);
+  return nullptr;
+}
 // TODO: remaining codegen.
-Value *ASTGoto::codegen(Llctx &ctx) { return nullptr; }
-Value *ASTLabel::codegen(Llctx &ctx) { return nullptr; }
-Value *ASTReturn::codegen(Llctx &ctx) { return nullptr; }
-Value *ASTIf::codegen(Llctx &ctx) { return nullptr; }
 Value *ASTFor::codegen(Llctx &ctx) { return nullptr; }
+// -- ASTWhile should basically be like the if-then-else
+//    Except the then ends with a duplicate cond that jumps
+//    back into the "then" body.
 Value *ASTWhile::codegen(Llctx &ctx) { return nullptr; }
+// Similar idea as ASTWhile, except unconditional branch back into "then".
 Value *ASTRepeat::codegen(Llctx &ctx) { return nullptr; }
 Value *ASTLoopControl::codegen(Llctx &ctx) { return nullptr; }
 Value *ASTWordSelect::codegen(Llctx &ctx) { return nullptr; }

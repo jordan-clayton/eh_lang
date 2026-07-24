@@ -24,14 +24,32 @@ using LLVMMod = llvm::Module;
 using LLVMValue = llvm::Value;
 using LLVMFunction = llvm::Function;
 using LLVMAllocaInst = llvm::AllocaInst;
+using LLVMBasicBlock = llvm::BasicBlock;
 
+// TODO: see ASTPreIncDec and PostIncDec comments.
+// I think this should have an explicit Array type with some minor changes to
+// ASTWordDeref/ASTStringDeref. The Pointer exprkind can and should remain.
+//
+// If an &id is the rvalue of an assignment, and the lvalue is a
+// scalar auto/extern var, it can be promoted to a "Pointer"
+// until it's reassigned to another scalar.
+//
+// This symbol information -is- tracked, so the behavior can be dealt with.
+// Such that ++p and p++, and additional binops can instead turn into GEP's
+// such that the original word-pointer semantics can be replicated.
+// ** if this does end up being the decision, remember to document it.
+//
+//
 // This is to alleviate pointer-arithmetic and casting woes.
 // Word = number,
 // Pointer = Word pointer (default implied pointer)
 // BytePointer = Strings/Byte indexing
 // Byte = byte (needs casting when rvalue).
 // Foreign = unknown, treat as a word-pointer.
-enum ExprKind { Word, Pointer, BytePointer, Byte, Foreign };
+//
+// Unknown => most likely a foreign function, has to be resolved
+// by the Node that holds the expr as one of its operands.
+enum ExprKind { Word, Pointer, BytePointer, Function, Byte, Foreign, Unknown };
 
 struct LLVMExprCodegen {
   LLVMValue *val;
@@ -100,6 +118,9 @@ class LlvmCodegenCtx {
   // -> this -may- just be able to be a hashset.
   std::unordered_map<std::string, ExternIdKind> m_visible_extern{};
 
+  // LABEL/GOTO:
+  std::unordered_map<std::string, LLVMBasicBlock *> m_named_bbs{};
+
 public:
   LlvmCodegenCtx(const std::string &filename) {
     m_ctx = std::make_unique<LLVMCtx>();
@@ -154,6 +175,10 @@ public:
     // --->
 
     m_visible_extern[name] = kind;
+  }
+
+  void add_goto_label(const std::string &name, LLVMBasicBlock *block) {
+    m_named_bbs[name] = block;
   }
 
   LLVMAllocaInst *get_auto(const std::string &name) {
@@ -232,12 +257,29 @@ public:
     }
   }
 
+  LLVMBasicBlock *get_goto_block(const std::string &name) {
+    auto it = m_named_bbs.find(name);
+    if (it != m_named_bbs.end()) {
+      return it->second;
+    } else {
+      return nullptr;
+    }
+  }
+
+  void start_new_function() {
+    clear_autovars();
+    clear_extern_visibility();
+    clear_goto_blocks();
+  }
+
   void clear_autovars() {
     m_named_auto.clear();
     m_auto_kind.clear();
   }
 
   void clear_extern_visibility() { m_visible_extern.clear(); }
+
+  void clear_goto_blocks() { m_named_bbs.clear(); }
 
   LlvmIr extract_ir() && {
     return LlvmIr(std::move(m_ctx), std::move(m_module));

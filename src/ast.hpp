@@ -404,6 +404,7 @@ public:
       : ASTExpr{ASTType::ASTWordDeref}, m_lhs{std::move(lhs)},
         m_rhs{std::move(rhs)} {}
   LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
+  LLVMValue *address(LlvmCodegenCtx &llc_ctx);
   virtual void print_node(size_t depth) override;
 };
 
