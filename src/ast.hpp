@@ -755,15 +755,16 @@ public:
 
 class ASTFor : public ASTStatement {
   // Per the grammar, these are Expressions
-  std::unique_ptr<ASTExpr> m_start, m_end, m_step;
+  std::unique_ptr<ASTExpr> m_start, m_test, m_step;
   // And the body is a block of 0...n statements.
   std::unique_ptr<ASTStatement> m_body;
 
 public:
-  ASTFor(std::unique_ptr<ASTExpr> start, std::unique_ptr<ASTExpr> end,
+  ASTFor(std::unique_ptr<ASTExpr> start, std::unique_ptr<ASTExpr> test,
          std::unique_ptr<ASTExpr> step, std::unique_ptr<ASTStatement> body)
       : ASTStatement{ASTType::ASTFor}, m_start{std::move(start)},
-        m_end{std::move(end)}, m_step{std::move(step)}, m_body{std::move(body)}
+        m_test{std::move(test)}, m_step{std::move(step)},
+        m_body{std::move(body)}
 
   {}
   LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
@@ -915,6 +916,7 @@ public:
     return m_cmps;
   }
   auto holds_default() const & -> const bool & { return m_holds_default; }
+  auto holds_default() & -> bool & { return m_holds_default; }
   virtual void print_node(size_t depth) override;
 };
 
@@ -985,6 +987,7 @@ public:
   }
 
   auto holds_default() const & -> const bool & { return m_holds_default; }
+  auto holds_default() & -> bool & { return m_holds_default; }
 
   LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   virtual void print_node(size_t depth) override;

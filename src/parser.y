@@ -85,7 +85,7 @@
 /*All nonterminals that evaluate to a vector of ASTStatements should be placed here*/
 %nterm <std::vector<std::unique_ptr<ASTStatement>>> auto_defns_list string_case_list word_case_list
 
-%nterm <std::pair<std::unique_ptr<ASTExpr>, std::unique_ptr<ASTExpr>>> word_comp non_relational
+%nterm <std::pair<std::unique_ptr<ASTExpr>, std::unique_ptr<ASTExpr>>> w_label word_comp non_relational
 
 
  /* Identifier propagates up the token string.
@@ -106,6 +106,9 @@
 %nterm <Unop> unary_op
 
 %nterm <Binop> relational_op
+
+ /* I don't remember if void nonterminals need to be declared */
+%nterm default
 
   /* NOTE: if the data comes up in its proper type and doesn't need
    further transformation, it doesn't need to be necessarily assigned.
@@ -873,13 +876,37 @@ string_case : named_case statement {
                 $$ = std::make_unique<ASTStringCase>(std::move(new_s_case));
               }
             }
-            | DEFAULT COLON statement {
+            | default statement {
               std::cout << "Parsed a Default case!" << std::endl;
               /* Returns ASTDefault */ 
               auto def = ASTDefaultCase(std::move($3));
               $$ = std::make_unique<ASTDefaultCase>(std::move(def));
             }
+            /* Apparently this is permissible by the grammar. 
+               NOTE: this may cause some shift-reduce problems;
+               return to this if necessary to clean up. */
+            | default string_case {
+              /* I think if there's more than one default, just produce an error.
+                 at least for now.*/
+              std::unique_ptr<ASTStatement> s_case = std::move($2);
+              auto a_type = s_case -> type();
+              assert((a_type == ASTType::ASTStringCase || a_type == ASTType::ASTDefaultCase) && "Type mismatch in String-Case parsing.");
+              if (a_type == ASTType::ASTDefaultCase) {
+                assert(false && "TODO: warning for multiple default cases in a row.");
+                /* I think instead this should just ignore the second one,
+                   but a warning should be emitted.
+                */
+              }
+              
+              /* Otherwise, we set holds_default. */
+              auto sc = std::unique_ptr<ASTStringCase>(static_cast<ASTStringCase*>(s_case.release()));
+              sc -> holds_default = true;
+              $$ = std::move(sc);
+              
+            }
             ;
+
+default : DEFAULT COLON {/* Null */};
 
 named_case : CASE string_constant COLON { $$ = std::move($2);}            
 
@@ -917,14 +944,16 @@ word_case_list : word_case {
                }
                ;
 
-      /* NOTE: this may still have shift/reduce problems*/
-word_case : word_comp COLON statement { 
+      /* NOTE: this may still have shift/reduce problems
+         word_comp COLON is shared.
+      */
+word_case : w_label statement { 
             auto cmp = std::vector<std::pair<std::unique_ptr<ASTExpr>, std::unique_ptr<ASTExpr>>>{};
             cmp.push_back(std::move($1));
             auto w_case = ASTWordCase(std::move(cmp), std::move($3));
             $$ = std::make_unique<ASTWordCase>(std::move(w_case));
           }
-          | word_comp COLON word_case { 
+          | w_label word_case { 
             /* Like with string case matching this needs to interrogate what's returned here.
                It's going to either be of ASTWordCase or ASTDefault.
 
@@ -951,13 +980,27 @@ word_case : word_comp COLON statement {
               $$ = std::make_unique<ASTWordCase>(std::move(new_w_case));
             }
           }
-          | DEFAULT COLON statement {
+          | default statement {
             std::cout << "Parsed a Default case!" << std::endl;
             /* This has to return ASTDefault.  */
             auto def = ASTDefaultCase(std::move($3));
             $$ = std::make_unique<ASTDefaultCase>(std::move(def));
           }
+          | default word_case {
+            auto w_case = std::move($2);
+            auto a_type = w_case -> type();
+            assert((a_type == ASTType::ASTWordCase || a_type == ASTType::ASTDefaultCase) && "Type mismatch in Word-Case parsing.");
+            if (a_type == ASTType::ASTDefaultCase) {
+              assert(false && "TODO: error message for multiple default word cases.");
+            }
+            auto wc = std::unique_ptr<ASTWordCase>(static_cast<ASTWordCase*>(w_case.release()));
+            wc -> holds_default = true;
+            $$ = std::move(wc);
+          }
           ;
+
+ /* This should alleviate ambiguity with word-case.*/
+w_label: word_comp COLON {$$ = std::move($1);};
 
   /* This is the w-label grammar piece in the specification, minus the default 
   */

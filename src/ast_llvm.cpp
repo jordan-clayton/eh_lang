@@ -1,4 +1,3 @@
-// TODO: rest of LLVM includes.
 #include "ast.hpp"
 #include <cassert>
 #include <llvm/IR/Constants.h>
@@ -18,6 +17,14 @@
 //
 // Function/Foreign/Word/String are all just pointer.
 // The byte-name{n} operator is the only way to get byte ptr arithmetic.
+
+// ****TODO: review control flow nodes
+// - and make sure they all have dead_bb to follow the CreateBr.
+// - Similarly, review calls to CreateBr (terminators) to make sure that
+//   insertion is happening in a new block.
+//
+// - If that's invariant, then the defensive "getTerminator()" trick
+//   is unnecessary and can just be emitted (to be removed by llvm).
 
 using namespace llvm;
 using Llctx = LlvmCodegenCtx;
@@ -78,9 +85,129 @@ static std::pair<Value *, ExprKind> lookup_addr(Llctx &ctx,
 }
 
 // TODO: refactor all statement pairs here to just use the fncall.
-Type *get_word_type(Llctx &ctx) {
+static Type *get_word_type(Llctx &ctx) {
   auto ptr_size = ctx.mod().getDataLayout().getPointerSizeInBits();
   return Type::getIntNTy(ctx.ctx(), ptr_size);
+}
+
+// TODO: refactor the Array/String dereferencing to use this helper function
+static bool is_pointer(ExprKind k) {
+  switch (k) {
+  case ExprKind::Pointer:
+  case ExprKind::BytePointer:
+  case ExprKind::Foreign:
+  case ExprKind::Function: {
+    return true;
+  }
+  case ExprKind::Unknown:
+    assert(false && "TODO: figure out what to do about unknown ExprKind in "
+                    "pointer interrogation.");
+  default:
+    return false;
+  }
+}
+
+static bool both_pointers(ExprKind k1, ExprKind k2) {
+  return is_pointer(k1) && is_pointer(k2);
+}
+
+static Value *bitcast_to_word(Value *val, ExprKind kind, Llctx &ctx) {
+  auto type = get_word_type(ctx);
+  switch (kind) {
+  case ExprKind::Pointer:
+  case ExprKind::BytePointer: {
+    // Cast pointer to int.
+    return ctx.builder().CreatePtrToInt(val, type);
+    break;
+  }
+  case ExprKind::Byte: {
+    // Zero-sign-extended byte.
+    // Bytes have to be "right-aligned" in a word, which here is being
+    // interpreted to mean zero-extended, like as are done with shifts.
+    return ctx.builder().CreateZExt(val, type);
+  }
+  case ExprKind::Word: {
+    return val;
+  }
+
+  // Since it isn't clear whether a foreign identifier is an array pointer
+  // or a plain scalar, the default is to just treat it as a "word" and load
+  // it when it appears as rvalue.
+  //
+  // If instead the -address- is being returned, for a foreign identifier,
+  // then it must be explicitly stated using &var;
+  case ExprKind::Foreign: {
+    return ctx.builder().CreateLoad(type, val);
+  }
+
+  default:
+    // ExprKind::Function/Unknown are genuine bugs and shouldn't appear here.
+    assert(false && "TODO: Sus out bugs and then determine how to handle "
+                    "invalid ExprKind in bitcast function.");
+  }
+}
+
+// Function arguments in Eh are going to be done a-la-argc/argv.
+// std pair -> argc, argv --** this hasn't been implemented yet.
+static std::pair<Value *, Value *>
+prep_fn_argv(const std::vector<Value *> &args, Llctx &ctx) {
+  // Easiest is probably just to create an array of pointers?
+  assert(false && "TODO: implement call-site function argument vector.");
+}
+
+// Sorting is overkill for this: just loop through and find the first element.
+// TODO: look at emitting the error message during parsing.
+// -- if done in parsing, this can break early.
+static void
+move_default_case_last(std::vector<std::unique_ptr<ASTStatement>> &cases) {
+  int k = -1;
+
+  size_t d_count = 0;
+  for (int i = 0; i < cases.size(); ++i) {
+    if (cases[i]->type() == ASTType::ASTDefaultCase) {
+      // If k is unset, set it to the first recognized instance.
+      if (k == -1)
+        k = i;
+      // Update the default-case count
+      ++d_count;
+      // Skip to the next iteration.
+      continue;
+    }
+
+    // Otherwise check and cast that it's ASTType::ASTStringCase
+    assert(cases[i]->type() == ASTType::ASTStringCase &&
+           "Non ASTStringCase in ASTStringSelect vector.");
+
+    // Get a reference to the node
+    auto &s_case = *static_cast<ASTStringCase *>(cases[i].get());
+    // Check if it holds a default case.
+    if (s_case.holds_default()) {
+      if (k == -1)
+        k = i;
+      // Update the default-case count.
+      ++d_count;
+    }
+  }
+
+  if (k == -1) {
+    return;
+  }
+
+  // It's not an "error" but it is going to result in buggy code.
+  // Emit a warning, since hints are helpful.
+  if (d_count > 1) {
+    assert(false &&
+           "TODO: emit a warning for multiple default cases in select.");
+  }
+
+  // Take the case at index k (leave null ptr).
+  auto def_c = std::move(cases[k]);
+  // Remove it and let the vector move its elements.
+  // Lol, if there's a template-copy error message, it may be that C++ tried to
+  // erase using copy semantics.
+  cases.erase(cases.begin() + k);
+  // Move the element to the very back of the vector
+  cases.push_back(std::move(def_c));
 }
 
 //--------------GLOBAL---------------------------------
@@ -941,8 +1068,70 @@ LLVMExprCodegen ASTStringConst::codegen(Llctx &ctx) {
 // ** TODO: resolve and come back to this
 LLVMExprCodegen ASTTwitOp::codegen(Llctx &ctx) { return LLVMExprCodegen(); }
 
-// TODO: ASTTernary::codegen
-LLVMExprCodegen ASTTernary::codegen(Llctx &ctx) { return LLVMExprCodegen(); }
+LLVMExprCodegen ASTTernary::codegen(Llctx &ctx) {
+  auto type = get_word_type(ctx);
+  auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
+  assert(parent_fn && "A ternary can only be inside a function.");
+  auto then = BasicBlock::Create(ctx.ctx(), "then", parent_fn);
+  auto else_bb = BasicBlock::Create(ctx.ctx(), "else", parent_fn);
+  auto merge = BasicBlock::Create(ctx.ctx(), "else", parent_fn);
+
+  ctx.builder().SetInsertPoint(merge);
+
+  // TODO: factor out this cond-code --it's identical except for the data.
+  // Emit the icmp.
+  // --- NOTE: again, see above -> this can and really should be
+  //     factored into a utility fn.
+  // Create the "cond"/cmp test.
+  auto cond_eval = m_test->codegen(ctx);
+  // This is a "check for nonzero" to get i1 (boolean)
+  Value *cmp = bitcast_to_word(cond_eval.val, cond_eval.kind, ctx);
+
+  // Create the test.
+  cmp = ctx.builder().CreateICmpNE(cmp, ConstantInt::get(type, 0));
+  // Create the conditional branch.
+  ctx.builder().CreateCondBr(cmp, then, merge);
+
+  // Switch to the else block, evaluate the expression and cache in a variable
+  // for PN
+  ctx.builder().SetInsertPoint(else_bb);
+  auto else_val = m_else->codegen(ctx);
+  // Create an unconditional branch to "merge"
+  ctx.builder().CreateBr(merge);
+
+  // Do the same for "then"
+  ctx.builder().SetInsertPoint(then);
+  auto then_val = m_then->codegen(ctx);
+  ctx.builder().CreateBr(merge);
+
+  // Swap to merge block
+  ctx.builder().SetInsertPoint(merge);
+
+  // Despite everything being "word",
+  // some bitcasting needs to be done if the lhs/rhs don't agree.
+  auto kind = then_val.kind;
+  if (then_val.kind != else_val.kind &&
+      !both_pointers(then_val.kind, else_val.kind)) {
+
+    then_val.val = bitcast_to_word(then_val.val, then_val.kind, ctx);
+    else_val.val = bitcast_to_word(else_val.val, else_val.kind, ctx);
+    kind = ExprKind::Word;
+  }
+
+  // Since then/else have to agree, grab the type of one of them for the return.
+  auto return_type = then_val.val->getType();
+
+  // Set up a PHI node
+  auto phi = ctx.builder().CreatePHI(return_type, 2, "if_tmp");
+
+  phi->addIncoming(then_val.val, then);
+  phi->addIncoming(else_val.val, else_bb);
+
+  LLVMExprCodegen ret;
+  ret.val = phi;
+  ret.kind = ExprKind::Word;
+  return LLVMExprCodegen();
+}
 // -------------STATEMENTS-------------------------------
 //
 // NOTE: statements might make more sense to be void.
@@ -1051,6 +1240,14 @@ Value *ASTGoto::codegen(Llctx &ctx) {
   // Create an unconditional branch (jump) to the goto block.
   ctx.builder().CreateBr(block);
 
+  auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
+  assert(parent_fn &&
+         "TODO: Figure out why the heck ASTGoto exists outside of a function.");
+
+  auto dead_bb =
+      BasicBlock::Create(ctx.ctx(), "unreachable_after_goto", parent_fn);
+  // Insert into an arbitrary "dead" basic block.
+  ctx.builder().SetInsertPoint(dead_bb);
   return nullptr;
 }
 
@@ -1088,40 +1285,21 @@ Value *ASTReturn::codegen(Llctx &ctx) {
   } else {
     // Otherwise, evaluate the expression, find out what it is, and bitcast it.
     auto eval = m_retval->codegen(ctx);
-    switch (eval.kind) {
-    case ExprKind::Pointer:
-    case ExprKind::BytePointer: {
-      // Cast pointer to int.
-      ret_val = ctx.builder().CreatePtrToInt(eval.val, type);
-      break;
-    }
-    case ExprKind::Byte: {
-      // Zero-sign-extended byte.
-      // Bytes have to be "right-aligned" in a word, which here is being
-      // interpreted to mean zero-extended, like as are done with shifts.
-      ret_val = ctx.builder().CreateZExt(eval.val, type);
-      break;
-    }
-    case ExprKind::Word: {
-      ret_val = eval.val;
-      break;
-    }
-
-    // Since it isn't clear whether a foreign identifier is an array pointer
-    // or a plain scalar, the default is to just treat it as a "word" and load
-    // it when it appears as rvalue.
-    //
-    // If instead the -address- is being returned, for a foreign identifier,
-    // then it must be explicitly stated using &var;
-    case ExprKind::Foreign: {
-      ret_val = ctx.builder().CreateLoad(type, eval.val);
-    }
-    default:
-      // ExprKind::Function/Unknown are genuine bugs and shouldn't appear here.
-      assert(false && "TODO: Sus out bugs and then determine how to handle "
-                      "invalid ExprKind in ASTReturn. ");
-    }
+    ret_val = bitcast_to_word(eval.val, eval.kind, ctx);
   }
+
+  auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
+  assert(
+      parent_fn &&
+      "TODO: Figure out why the heck ASTReturn exists outside of a function.");
+
+  // Create a return statement.
+  ctx.builder().CreateRet(ret_val);
+  // Fill in an empty "unreachable block"
+  auto dead_bb =
+      BasicBlock::Create(ctx.ctx(), "unreachable_after_return", parent_fn);
+  // Insert into an arbitrary "dead" basic block.
+  ctx.builder().SetInsertPoint(dead_bb);
 
   return nullptr;
 }
@@ -1129,53 +1307,16 @@ Value *ASTReturn::codegen(Llctx &ctx) {
 Value *ASTIf::codegen(Llctx &ctx) {
   auto type = get_word_type(ctx);
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
-  assert(false && "An if statement can only appear within a function.");
+  assert(parent_fn && "An if statement can only appear within a function.");
 
   auto then = BasicBlock::Create(ctx.ctx(), "then", parent_fn);
   auto merge = BasicBlock::Create(ctx.ctx(), "merge", parent_fn);
-
-  // TODO: factor this cond-eval -> cond * out into a function pls,
-  // so it can be called by ASTWhile and ASTFor as necessary.
 
   // Create the "cond"/cmp test.
   auto cond_eval = m_cond->codegen(ctx);
   // This is a "check for nonzero" to get i1 (boolean)
 
-  Value *cond;
-  switch (cond_eval.kind) {
-  case ExprKind::Pointer:
-  case ExprKind::BytePointer: {
-    // Cast pointer to int.
-    cond = ctx.builder().CreatePtrToInt(cond_eval.val, type);
-    break;
-  }
-  case ExprKind::Byte: {
-    // Zero-sign-extended byte.
-    // Bytes have to be "right-aligned" in a word, which here is being
-    // interpreted to mean zero-extended, like as are done with shifts.
-    cond = ctx.builder().CreateZExt(cond_eval.val, type);
-    break;
-  }
-  case ExprKind::Word: {
-    cond = cond_eval.val;
-    break;
-  }
-
-  // Since it isn't clear whether a foreign identifier is an array pointer
-  // or a plain scalar, the default is to just treat it as a "word" and load
-  // it when it appears as rvalue.
-  //
-  // If instead the -address- is being returned, for a foreign identifier,
-  // then it must be explicitly stated using &var;
-  case ExprKind::Foreign: {
-    cond = ctx.builder().CreateLoad(type, cond_eval.val);
-  }
-
-  default:
-    // ExprKind::Function/Unknown are genuine bugs and shouldn't appear here.
-    assert(false && "TODO: Sus out bugs and then determine how to handle "
-                    "invalid ExprKind in ASTIf. ");
-  }
+  Value *cond = bitcast_to_word(cond_eval.val, cond_eval.kind, ctx);
 
   // Create the test.
   cond = ctx.builder().CreateICmpNE(cond, ConstantInt::get(type, 0));
@@ -1189,6 +1330,9 @@ Value *ASTIf::codegen(Llctx &ctx) {
     ctx.builder().SetInsertPoint(else_bb);
     m_else->codegen(ctx);
 
+    // Keep the else ptr up to date, in case we're in
+    // a different block.
+    else_bb = ctx.builder().GetInsertBlock();
     // If the else block doesn't result in a return,
     // create an unconditional branch to the "merge"
     // to continue the function.
@@ -1206,6 +1350,9 @@ Value *ASTIf::codegen(Llctx &ctx) {
 
   // If there's no early return in the "then" block, branch to the "merge"
   // to continue computation.
+  // --This should actually be an invariant, but keep it here for now
+  //   and remove it once it's shown the invariant holds.
+  then = ctx.builder().GetInsertBlock();
   if (!then->getTerminator())
     ctx.builder().CreateBr(merge);
 
@@ -1213,25 +1360,542 @@ Value *ASTIf::codegen(Llctx &ctx) {
   ctx.builder().SetInsertPoint(merge);
   return nullptr;
 }
-// TODO: remaining codegen.
-// NOTE: loops need the LoopCtx stack implemented to handle
-// returns/breaks.
-Value *ASTFor::codegen(Llctx &ctx) { return nullptr; }
+
+Value *ASTFor::codegen(Llctx &ctx) {
+
+  auto type = get_word_type(ctx);
+  auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
+  assert(parent_fn && "An if statement can only appear within a function.");
+
+  auto cond = BasicBlock::Create(ctx.ctx(), "loop_cond", parent_fn);
+  // Loop body block
+  auto then = BasicBlock::Create(ctx.ctx(), "body", parent_fn);
+  // Loop Increment
+  auto incr = BasicBlock::Create(ctx.ctx(), "increment", parent_fn);
+  // Loop after block.
+  auto merge = BasicBlock::Create(ctx.ctx(), "merge", parent_fn);
+  // Push a loop context to the llctx.
+  // (next = increment, break = merge)
+  ctx.push_loop_context({incr, merge});
+  // Emit the pre-loop expr (if it's there).
+  if (m_start)
+    m_start->codegen(ctx);
+
+  // Unconditionally branch into cond
+  ctx.builder().CreateBr(cond);
+
+  // Set the inertion pt for cond block
+  ctx.builder().SetInsertPoint(cond);
+  // Emit expr-test into the cond block.
+  // Create the "cond"/cmp test.
+  auto cond_eval = m_test->codegen(ctx);
+  // This is a "check for nonzero" to get i1 (boolean)
+  Value *cmp = bitcast_to_word(cond_eval.val, cond_eval.kind, ctx);
+
+  // Create the test.
+  cmp = ctx.builder().CreateICmpNE(cmp, ConstantInt::get(type, 0));
+  // Create the branch
+  ctx.builder().CreateCondBr(cmp, then, merge);
+
+  // Emit the body.
+  ctx.builder().SetInsertPoint(then);
+  m_body->codegen(ctx);
+  // Pop the context after emitting the body.
+  ctx.pop_loop_context();
+  // Unconditionally branch into the increment step if we don't have a
+  // terminator.
+  // Since statements can have arbitrary control flow, we need to
+  // keep things up to date and check for another terminator first.
+  then = ctx.builder().GetInsertBlock();
+  if (!then->getTerminator())
+    ctx.builder().CreateBr(incr);
+
+  // Emit the increment step.
+  ctx.builder().SetInsertPoint(incr);
+  if (m_step)
+    m_step->codegen(ctx);
+  // Unconditionally branch back to cond for the next loop iteration.
+  // it's not possible for expressions to change the control flow.
+  ctx.builder().CreateBr(cond);
+  // Et voila.
+
+  // Set the insertion to merge to continue emitting.
+  ctx.builder().SetInsertPoint(merge);
+  return nullptr;
+}
 // -- ASTWhile should basically be like the if-then-else
 //    Except the then ends with a duplicate cond that jumps
 //    back into the "then" body.
 //
-Value *ASTWhile::codegen(Llctx &ctx) { return nullptr; }
+Value *ASTWhile::codegen(Llctx &ctx) {
+  auto type = get_word_type(ctx);
+  auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
+  assert(parent_fn && "An if statement can only appear within a function.");
+
+  // ** since next/break necessitate this, there needs to be a cond block.
+  // ** i.e. This can't be rotated to save on branching
+  //    -> llvm's loop rotate can deal with this in an optimization pass.
+  // Cond block -> jump back to this unconditionally after loop body..
+  auto cond = BasicBlock::Create(ctx.ctx(), "loop_cond", parent_fn);
+  // Loop body block
+  auto then = BasicBlock::Create(ctx.ctx(), "body", parent_fn);
+  // Loop end block.
+  auto merge = BasicBlock::Create(ctx.ctx(), "merge", parent_fn);
+
+  // Push a new Loop Context (cond = next, merge = break) to the llctx
+  ctx.push_loop_context({cond, merge});
+  // Branch unconditionally from this block into cond
+  ctx.builder().CreateBr(cond);
+
+  // Set the inertion pt for cond block
+  ctx.builder().SetInsertPoint(cond);
+  // Emit the icmp.
+  auto cond_eval = m_cond->codegen(ctx);
+
+  // This is a "check for nonzero" to get i1 (boolean)
+  Value *cmp = bitcast_to_word(cond_eval.val, cond_eval.kind, ctx);
+  // Create the test.
+  cmp = ctx.builder().CreateICmpNE(cmp, ConstantInt::get(type, 0));
+  // Create the branch
+  ctx.builder().CreateCondBr(cmp, then, merge);
+
+  // Move to the "then" block
+  ctx.builder().SetInsertPoint(then);
+  // Emit the body of the loop.
+  m_body->codegen(ctx);
+  // Pop the loop context.
+  ctx.pop_loop_context();
+
+  // Emit a branch back to the cond if we don't already have a terminator.
+  then = ctx.builder().GetInsertBlock();
+  if (!then->getTerminator())
+    ctx.builder().CreateBr(cond);
+
+  // Set the builder to point to the merge block for the rest of the parent
+  // statements.
+  ctx.builder().SetInsertPoint(merge);
+  return nullptr;
+}
+
 // Similar idea as ASTWhile, except unconditional branch back into "then".
-Value *ASTRepeat::codegen(Llctx &ctx) { return nullptr; }
-Value *ASTLoopControl::codegen(Llctx &ctx) { return nullptr; }
-Value *ASTWordSelect::codegen(Llctx &ctx) { return nullptr; }
-Value *ASTWordCase::codegen(Llctx &ctx) { return nullptr; }
-Value *ASTStringSelect::codegen(Llctx &ctx) { return nullptr; }
-Value *ASTStringCase::codegen(Llctx &ctx) { return nullptr; }
-Value *ASTDefaultCase::codegen(Llctx &ctx) { return nullptr; }
+Value *ASTRepeat::codegen(Llctx &ctx) {
+  auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
+  assert(parent_fn && "A repeat block can only be in a function.");
+
+  auto then = BasicBlock::Create(ctx.ctx(), "repeat", parent_fn);
+  auto merge = BasicBlock::Create(ctx.ctx(), "merge", parent_fn);
+  // Push a new loop context:
+  // (then = next, merge = break)
+  ctx.push_loop_context({then, merge});
+  // Create unconditional branch to the then block for the repeat loop
+  ctx.builder().CreateBr(then);
+  ctx.builder().SetInsertPoint(then);
+  // Emit the loop body.
+  m_body->codegen(ctx);
+  // Pop the loop context
+  ctx.pop_loop_context();
+
+  // Create uncondional branch back to then
+  // In wherever BB we end up, emit a jump back to the top of "then"
+  // If we don't already have a terminator, unconditionally jump back to "then"
+  if (!ctx.builder().GetInsertBlock()->getTerminator())
+    ctx.builder().CreateBr(then);
+
+  // Set the insertion point to the merge block to continue emitting code.
+  // (i.e. the loop must be manually broken/jumped out of/returned from)
+  ctx.builder().SetInsertPoint(merge);
+
+  return nullptr;
+}
+Value *ASTLoopControl::codegen(Llctx &ctx) {
+  // --- next/break aren't supposed to be used in loop contexts,
+  // --- but it's not necessarily an error, I suppose?
+  auto loop_ctx = ctx.loop_top();
+
+  assert(loop_ctx &&
+         "TODO: sus out impl bugs first, then determine how to implement error "
+         "reporting for invalid break/next outside of loop contexts.");
+
+  auto bb =
+      (m_control == LoopControl::Break) ? loop_ctx->b_break : loop_ctx->b_next;
+  // Create an unconditional branch to said block.
+  ctx.builder().CreateBr(bb);
+  // Create a dead block to capture IR that still emits following the
+  // break/next.
+  auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
+  assert(parent_fn && "A next/break always has to exist inside a function.");
+  auto dead_bb =
+      BasicBlock::Create(ctx.ctx(), "unreachable_after_loop_ctrl", parent_fn);
+
+  ctx.builder().SetInsertPoint(dead_bb);
+  return nullptr;
+}
+
+// NOTE: break-select semantics  aren't part of this language, so don't push a
+// loop context.
+Value *ASTWordSelect::codegen(Llctx &ctx) {
+  auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
+  assert(parent_fn && "No parent function in ASTWordCase.");
+  // Create a merge block for -after-
+  // --> if the default case gets run, it needs to jump to the merge right
+  // after.
+  auto merge = BasicBlock::Create(ctx.ctx(), "sselect_merge", parent_fn);
+
+  auto select = m_select->codegen(ctx);
+  if (select.kind == ExprKind::Unknown) {
+    assert(false && "TODO: handle use-before-declare in ASTWordSelect.");
+  }
+
+  // If it's a byte, zext it to a word.
+  if (select.kind == ExprKind::Byte) {
+    // TODO: warning message emission.
+    // Zext the value to a word.
+    select.val = ctx.builder().CreateZExt(select.val, get_word_type(ctx));
+    select.kind = ExprKind::Word;
+  }
+
+  // If it's not already a word, it's a pointer, so cast to a word.
+  if (select.kind != ExprKind::Word) {
+    select.val = ctx.builder().CreatePtrToInt(select.val, get_word_type(ctx));
+    select.kind = ExprKind::Word;
+  }
+
+  // Push a select context for evaluation
+  ctx.push_select_context({select.val, merge});
+
+  // Like with string case, default needs to be shoved to the back.
+  move_default_case_last(m_cases);
+
+  // Emit code for each of the cases
+  // -> each of these will jump to merge if they don't terminate.
+  for (auto &w_case : m_cases) {
+    w_case->codegen(ctx);
+  }
+
+  ctx.pop_select_context();
+
+  // -- This invariant is expected to hold; if it doesn't, then this is a good
+  // place to look for malformed IR. If the cases contain a default, then it
+  // will have been written into that branches to merge--and a dead_block that
+  // is unreachable. If the cases do not contain a default, then they'll need a
+  // branch-always to merge.
+  //
+  // Either way, the branch can be written in and the optimizer will just
+  // elide the dead code from the default case dead_block in a pass.
+  ctx.builder().CreateBr(merge);
+  ctx.builder().SetInsertPoint(merge);
+  return nullptr;
+}
+Value *ASTWordCase::codegen(Llctx &ctx) {
+  auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
+  assert(parent_fn && "No parent function in ASTWordCase.");
+  auto select_ctx = ctx.select_top();
+  assert(select_ctx && "No select context in ASTWordCase.");
+
+  auto s_ctx = *select_ctx;
+  assert(s_ctx.b_merge && "No merge in ASTWordCase.");
+  assert(s_ctx.select && "No select in ASTWordCase.");
+
+  // Create a vector of BB's for fallthrough cases + (default case or "next
+  // block")
+  auto w_cmps = std::vector<BasicBlock *>{};
+  assert(!m_cmps.empty() && "Empty set of word comparisons in word case.");
+  w_cmps.reserve(m_cmps.size());
+
+  for (size_t i = 0; i < m_cmps.size(); ++i) {
+    w_cmps.push_back(
+        BasicBlock::Create(ctx.ctx(), "w_cmp_" + std::to_string(i), parent_fn));
+  }
+
+  // Create an additional BasicBlock for the next stmt.
+  auto then = BasicBlock::Create(ctx.ctx(), "then", parent_fn);
+  for (size_t i = 0; i < m_cmps.size(); ++i) {
+    // --> unpack lhs & rhs, codegen them.
+    // 1. val = rhs - select
+    // 2. val >= lhs.
+    auto &w_pair = m_cmps[i];
+    auto lhs = w_pair.first->codegen(ctx);
+    // If lhs/rhs are already word, the operation is idempotent & just returns
+    // the same ptr.
+    lhs.val = bitcast_to_word(lhs.val, lhs.kind, ctx);
+    auto rhs = w_pair.second->codegen(ctx);
+    rhs.val = bitcast_to_word(rhs.val, rhs.kind, ctx);
+
+    // Create the test value.
+    Value *test = ctx.builder().CreateSub(rhs.val, s_ctx.select, "word_test");
+    test = ctx.builder().CreateICmpSGE(test, lhs.val, "icmp_word_case_ge.");
+
+    ctx.builder().CreateCondBr(test, then, w_cmps[i]);
+    ctx.builder().SetInsertPoint(w_cmps[i]);
+  }
+
+  if (m_holds_default) {
+    // Branch always into the -then- block.
+    ctx.builder().CreateBr(then);
+  }
+
+  // Emit the "then" code.
+  ctx.builder().SetInsertPoint(then);
+  m_block->codegen(ctx);
+  then = ctx.builder().GetInsertBlock();
+  // Emit an unconditional branch to merge -->
+  // see ASTStringCase for full comment explanation.
+  // This invariant is expected to hold, but until proven,
+  // this is guarded against.
+  if (!then->getTerminator())
+    ctx.builder().CreateBr(s_ctx.b_merge);
+  return nullptr;
+
+  // If we've got the default case, there needs to be a dummy block.
+  if (m_holds_default) {
+    auto dead_bb =
+        BasicBlock::Create(ctx.ctx(), "unreachable_after_default", parent_fn);
+    ctx.builder().SetInsertPoint(dead_bb);
+  } else {
+    // Otherwise, set the cursor back to the last w_cmp block.
+    ctx.builder().SetInsertPoint(w_cmps.back());
+  }
+  return nullptr;
+}
+
+// NOTE: this will have to call into the stdlib or libc.
+//  .Equal(s1, s2) is expected to be typeset as part of the stdlib
+//  -- if neither s1 nor s2 are null-terminated, then the function -will-
+//     crash, since it's OOB, but that responsibility falls on the programmer.
+Value *ASTStringSelect::codegen(Llctx &ctx) {
+
+  auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
+  auto merge = BasicBlock::Create(ctx.ctx(), "sselect_merge", parent_fn);
+
+  assert(parent_fn && "No parent function in ASTStringSelect.");
+
+  auto select = m_select->codegen(ctx);
+  // If it's unknown, that's an error that needs to be dealt with.
+  if (select.kind == ExprKind::Unknown) {
+    assert(false && "TODO: handle use-before-declare in ASTStringSelect.");
+  }
+
+  // If the exprkind is a byte, that's an error, but don't correct it per
+  // language rules. Instead, bitcast it to a word for chaos <3--but emit a
+  // warning to make debugging easier.
+
+  if (select.kind == ExprKind::Byte) {
+    // TODO: warning message emission.
+    // Zext the value to a word.
+    select.val = ctx.builder().CreateZExt(select.val, get_word_type(ctx));
+    select.kind = ExprKind::Word;
+  }
+
+  // If it's a word, assume it to be a pointer and cast it.
+  auto ptr_type = PointerType::get(ctx.ctx(), 0);
+  if (select.kind == ExprKind::Word) {
+    select.val = ctx.builder().CreateIntToPtr(select.val, ptr_type);
+    select.kind = ExprKind::BytePointer;
+  }
+
+  // Push the select ctx to the stack
+  // --> If there is no terminator after the statement
+  //     emission, there needs to be a branch-always to merge.
+  ctx.push_select_context({select.val, merge});
+
+  // NOTE: per the semantics as written (see section 10, p 26), it doesn't
+  // necessitate that the default case has to be written last in the block
+  // --but its codegen has to be done last.
+  // --If there's more than one default case... well.. WHOOPS (print an error
+  // msg).
+
+  move_default_case_last(m_cases);
+
+  // Emit code for each of the cases
+  // -> each of these will jump to merge if they don't terminate.
+  for (auto &s_case : m_cases) {
+    s_case->codegen(ctx);
+  }
+  // Pop the select context
+  ctx.pop_select_context();
+  // If the cases contain a default, then it will have been written into that
+  // branches to merge--and a dead_block that is unreachable.
+  // If the cases do not contain a default, then they'll need a branch-always to
+  // merge.
+  //
+  // Either way, the branch can be written in and the optimizer will just
+  // elide the dead code from the default case dead_block in a pass.
+  ctx.builder().CreateBr(merge);
+
+  // Set the cursor to the merge block to continue writing code.
+  ctx.builder().SetInsertPoint(merge);
+  // Et voila.
+  return nullptr;
+}
+
+Value *ASTStringCase::codegen(Llctx &ctx) {
+  auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
+  assert(parent_fn && "No parent function in ASTStringCase.");
+  auto select_ctx = ctx.select_top();
+
+  // NOTE: once bugs are sussed out, this can probably just dereference.
+  assert(select_ctx && "No select context in ASTStringCase.");
+
+  auto s_ctx = *select_ctx;
+  assert(s_ctx.b_merge && "No merge in ASTStringCase.");
+  assert(s_ctx.select && "No select in ASTStringCase.");
+
+  // Create a vector of BB's for fallthrough cases + (default case or "next
+  // block")
+  auto s_cmps = std::vector<BasicBlock *>{};
+
+  // Reserve m_cmps number of basic blocks.
+  // Since we -start- already in a new block,
+  // that means we're in the previous last member of s_cmps from the previous
+  // method call
+  // --(or just entering in)
+  // The while loop ends on the correct insertion point for the default/out
+  // case.
+  //
+  // If there is a default case, it's a branch-always block into the then block
+  // If there -isn't a default case, it's a branch-always back into merge.
+  //
+  // There should always be at least one cmp, since there must also always
+  // be at least one case by the grammar.
+  // Even if this holds the default case, it must also have a comparison.
+  assert(!m_cmps.empty() && "Empty set of string comparisons in select case.");
+
+  s_cmps.reserve(m_cmps.size());
+  // Initialize all of the s_cmps blocks (it's easier that way)
+  for (size_t i = 0; i < m_cmps.size(); ++i) {
+    // I -believe- llvm will prefix/suffix these on a name collision
+    // So it should be like: cmp_0a or whatever.
+    // --Double check the IR and confirm that--.
+    s_cmps.push_back(
+        BasicBlock::Create(ctx.ctx(), "s_cmp_" + std::to_string(i), parent_fn));
+  }
+
+  // Create an additional BasicBlock for the statement.
+  auto then = BasicBlock::Create(ctx.ctx(), "then", parent_fn);
+
+  // NOTE: this method enters -in- to the next cmp block.
+  // so the CondBranch has to branch then/s_cmps[i]
+  // The loop will terminate
+  //
+  // At the very least, this -will- always have at least one cmp
+  // since there must always be at least one case.
+  for (size_t i = 0; i < m_cmps.size(); ++i) {
+    // Emit the comparison --> as a function call to ".Equal".
+    // Get the value: this should -always- be a String Constant by the grammar.
+    auto cmp = m_cmps[i]->codegen(ctx);
+    assert(cmp.kind == ExprKind::BytePointer &&
+           "Non string case in ASTStringCase.");
+
+    // Create a function call to ".Equal"
+    // Prep .Nargs() .Arg(n)
+    auto argv_p = prep_fn_argv({s_ctx.select, cmp.val}, ctx);
+    auto word_type = get_word_type(ctx);
+    auto ptr_type = PointerType::get(ctx.ctx(), 0);
+    auto f_type = FunctionType::get(word_type, {word_type, ptr_type}, false);
+
+    // TODO: come back and change this function to whatever it gets mangled to.
+    // Dot-prefixed functions are likely going to create a lot of problems.
+    // For now, an underscore-dot is probably fine.
+    auto callee = ctx.mod().getOrInsertFunction("__EhEqual", f_type);
+
+    auto ret = ctx.builder().CreateCall(callee, {argv_p.first, argv_p.second});
+    // All returns are integer, but __EhEqual (.Equal) returns 0 on equal,
+    // nonzero on not equal.
+    auto cmp_val = ctx.builder().CreateNot(ret);
+    auto test =
+        ctx.builder().CreateICmpNE(cmp_val, ConstantInt::get(word_type, 0));
+    // Create the conditional branch:
+    // true -> then
+    // false -> next cmp
+    ctx.builder().CreateCondBr(test, then, s_cmps[i]);
+    ctx.builder().SetInsertPoint(s_cmps[i]);
+  }
+
+  // Since we have a "last" block we might branch into
+  // it's either the default case, or it's just an "exit this case."
+  if (m_holds_default) {
+    // Branch always into the "then block"
+    ctx.builder().CreateBr(then);
+  }
+
+  // Emit the "then" code.
+  ctx.builder().SetInsertPoint(then);
+  m_block->codegen(ctx);
+  then = ctx.builder().GetInsertBlock();
+  // Emit an unconditional branch to merge -->
+  // case -statements- (not cases) dont have implicit fallthrough.
+  // Again, this -should- be invariant, but it may not be.
+  // Until that's demonstrated, keep the terminator check.
+  if (!then->getTerminator())
+    ctx.builder().CreateBr(s_ctx.b_merge);
+
+  if (m_holds_default) {
+    // Create a dummy block to continue writing into, if we've written the
+    // default block.
+    auto dead_bb =
+        BasicBlock::Create(ctx.ctx(), "unreachable_after_default", parent_fn);
+    ctx.builder().SetInsertPoint(dead_bb);
+  } else {
+    // Otherwise, we don't have a default.
+    // Set the cursor to start inserting at the next case comparison.
+    ctx.builder().SetInsertPoint(s_cmps.back());
+  }
+
+  return nullptr;
+}
+Value *ASTDefaultCase::codegen(Llctx &ctx) {
+  // Get the select context.
+  auto select_ctx = ctx.select_top();
+  assert(select_ctx && "Default Case outside select statemet.");
+
+  // Load the context.
+  auto s_ctx = *select_ctx;
+  assert(s_ctx.b_merge && "No merge block in select context default case.");
+
+  auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
+  assert(parent_fn && "Default case outside of a function.");
+
+  auto bb = BasicBlock::Create(ctx.ctx(), "default_case", parent_fn);
+  // Create an unconditional branch to the block.
+  ctx.builder().CreateBr(bb);
+  // Set the insertion point to the bb and emit the code.
+  ctx.builder().SetInsertPoint(bb);
+  m_block->codegen(ctx);
+  // If there's no terminator after codegen, branch always to merge.
+  if (!ctx.builder().GetInsertBlock()->getTerminator())
+    ctx.builder().CreateBr(s_ctx.b_merge);
+
+  // Create a dead_bb to avoid additional terminator problem.
+  auto dead_bb =
+      BasicBlock::Create(ctx.ctx(), "unreachable_after_default", parent_fn);
+  ctx.builder().SetInsertPoint(dead_bb);
+  return nullptr;
+}
+
+// TODO: ASTTwit::codegen()
 Value *ASTTwit::codegen(Llctx &ctx) { return nullptr; }
-Value *ASTInterruptControl::codegen(Llctx &ctx) { return nullptr; }
+
+// This needs to just directly call into a void library function
+// (written in C, still TODO).
+// The going implementation is just going to signal disable/enable.
+Value *ASTInterruptControl::codegen(Llctx &ctx) {
+  // Get the "void" type
+  auto type = Type::getVoidTy(ctx.ctx());
+  FunctionCallee callee;
+  // Branch on the type of interrupt control.
+  if (m_delta == InterruptDelta::Enable) {
+    // NAMING_CONVENTION_TODO: Come back to this once name mangling/conventions
+    // are established.
+    callee = ctx.mod().getOrInsertFunction("__EhEnable", type);
+  } else {
+    callee = ctx.mod().getOrInsertFunction("__EhDisable", type);
+  }
+  // There are no arguments to send to this function
+  // (for simplicity).
+  // THIS MAY CHANGE -- Remember to come back to this later.
+  ctx.builder().CreateCall(callee);
+  return nullptr;
+}
 Value *ASTStatementList::codegen(Llctx &ctx) {
   for (auto &stmt : m_statements) {
     stmt->codegen(ctx);
@@ -1241,6 +1905,7 @@ Value *ASTStatementList::codegen(Llctx &ctx) {
 // I'm not sure whether to emit a specific kind of "NOP" here or
 // just skip codegen.
 // The only "NOP"s in this language are empty statements.
+// If that changes, set this to emit something like 0 xor 0
 Value *ASTNop::codegen(Llctx &ctx) { return nullptr; }
 Value *ASTExpressionStatement::codegen(Llctx &ctx) {
   // NOTE: if changing statement Fn signatures to just be void (likely)

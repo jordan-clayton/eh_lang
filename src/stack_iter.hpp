@@ -30,7 +30,7 @@ public:
     }
 
     T t = std::move(m_data.back());
-    m_data.pop();
+    m_data.pop_back();
     return t;
   }
 };

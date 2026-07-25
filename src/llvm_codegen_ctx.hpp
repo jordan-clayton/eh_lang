@@ -9,7 +9,6 @@
 #include <string>
 #include <unordered_map>
 
-// TODO: add remaining llvm headers if/where necessary.
 namespace llvm {
 class Value;
 class Function;
@@ -25,6 +24,20 @@ using LLVMValue = llvm::Value;
 using LLVMFunction = llvm::Function;
 using LLVMAllocaInst = llvm::AllocaInst;
 using LLVMBasicBlock = llvm::BasicBlock;
+
+// Loop context pair-struct for (next, break) statements.
+struct LoopContext {
+  LLVMBasicBlock *b_next;
+  LLVMBasicBlock *b_break;
+  // Constructor for {} initializaton
+  LoopContext(LLVMBasicBlock *n, LLVMBasicBlock *b) : b_next{n}, b_break{b} {}
+};
+
+struct SelectContext {
+  LLVMValue *select;
+  LLVMBasicBlock *b_merge;
+  SelectContext(LLVMValue *s, LLVMBasicBlock *m) : select{s}, b_merge{m} {};
+};
 
 // TODO: see ASTPreIncDec and PostIncDec comments.
 // I think this should have an explicit Array type with some minor changes to
@@ -78,16 +91,10 @@ public:
 // hierarchies. If, at some point, this compiler supports different
 // architectures, then this can be refactored to be more flexible.
 //
-//
 // * this could be refactored into a visitor, but then that would make
 // retrieving the data more difficult than I care to deal with;
 // * A function return is much easier and clearer.
 // ---
-// TODO: Bring in an IterStack or a std::stack/std::vector for
-//       loopblock context.
-//
-// TODO: Create a small pair-struct to hold BB* for "break" and "next"
-//       (continue) to jump to for loop control.
 class LlvmCodegenCtx {
   // Insofar as I know, there needs to be 1 ctx, 1 module per
   // thread.
@@ -100,11 +107,9 @@ class LlvmCodegenCtx {
   std::unordered_map<std::string, ExprKind> m_extern_kind{};
 
   // FOREIGN:
-  // --> These are all treated as ptr.
-  // --> In expressions, the pointer arithmetic is equivalent
-  //     to a WordPointer offset.
-  //
-  // --> This may disappear if it's completely unnecessary.
+  // --> These are all treated as WORD,
+  // --> They get implicitly loaded whenever they appear in rvalue contexts.
+  // --> i.e. to get the address of a foreign linked identifier, use &
   std::unordered_map<std::string, LLVMValue *> m_foreign{};
 
   // This could probably be just Value*(?) but only functions should be in this
@@ -126,6 +131,12 @@ class LlvmCodegenCtx {
 
   // LABEL/GOTO:
   std::unordered_map<std::string, LLVMBasicBlock *> m_named_bbs{};
+
+  // LOOP CONTEXT (nested next/break stmts)
+  std::vector<LoopContext> m_loop_context_stack{};
+
+  // SELECT STACK (nested select cases)
+  std::vector<SelectContext> m_select_stack{};
 
 public:
   LlvmCodegenCtx(const std::string &filename) {
@@ -156,35 +167,46 @@ public:
   }
 
   void add_visible_extern(const std::string &name, ExternIdKind kind) {
-    // ---> TODO: migrate this comment to ASTExtern; this should just record
-    // info.
-    //
-    // TODO: handle symbol table lookup to determine -what- the identifier
-    // "name" refers to -> and store its metadata in the map.
-    //
-    // e.g. Lookup module externvars,
-    //      - If it's in there, look up the type and emplace it in map.
-    //
-    //      Lookup named functions (in-case it's already used somewhere else)
-    //      - If it's in there, emplace the type info in the map.
-    //
-    //      --If both of these fail, -assume- it's a function and generate
-    //      linkage
-    //
-    //      --c stdlib functions -can- be looked up using llvm afaik,
-    //        arbitrary c will require type information to link properly :<
-    //
-    //      ** I'm still not sure how to handle this.
-    //      ** perhaps the easiest way is to enforce an entry point wrapper
-    //      function with the Eh function signature.
-    //
-    // --->
-
     m_visible_extern[name] = kind;
   }
 
   void add_goto_label(const std::string &name, LLVMBasicBlock *block) {
     m_named_bbs[name] = block;
+  }
+
+  void push_loop_context(const LoopContext &l_ctx) {
+    m_loop_context_stack.push_back(l_ctx);
+  }
+
+  void pop_loop_context() {
+    if (m_loop_context_stack.empty())
+      assert(false && "Popping empty loop context stack--likely a bug.");
+    m_loop_context_stack.pop_back();
+  }
+
+  void push_select_context(SelectContext s_ctx) {
+    m_select_stack.push_back(s_ctx);
+  }
+
+  void pop_select_context() {
+    if (m_select_stack.empty())
+      assert(false && "Popping empty select context stack--likely a bug.");
+
+    m_select_stack.pop_back();
+  }
+
+  LoopContext *loop_top() {
+    if (m_loop_context_stack.empty()) {
+      return nullptr;
+    }
+    return &m_loop_context_stack.back();
+  }
+
+  SelectContext *select_top() {
+    if (m_select_stack.empty()) {
+      return nullptr;
+    }
+    return &m_select_stack.back();
   }
 
   LLVMAllocaInst *get_auto(const std::string &name) {
