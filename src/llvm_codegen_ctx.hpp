@@ -1,10 +1,16 @@
 #pragma once
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wpedantic"
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#pragma GCC diagnostic ignored "-Wshadow"
 #include <llvm/IR/Function.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Value.h>
+#pragma GCC diagnostic pop
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -57,23 +63,27 @@ struct SelectContext {
 // and a pointer in the other, the IF branch will always decide,
 // what the variable is, regardless of how it's used later.
 // (And while that would be a -wild- program, it still is -legal-)
-// --the "pointer arithmetic" I'm emulating was doine in HW, so it didn't matter.
+// --the "pointer arithmetic" I'm emulating was doine in HW, so it didn't
+// matter.
 
 // - In most contexts where it ends up used, this will at most just force an
-//   unnecessary IntToPointer 
-//   (since it's assumed "Pointer" and not "Array", is a word autovar holding a pointer)
+//   unnecessary IntToPointer
+//   (since it's assumed "Pointer" and not "Array", is a word autovar holding a
+//   pointer)
 
 // - Where it's likely to cause inconsistency is future binops.
 // -> though again, if one branch is pointer, and one is scalar,
-//    and the value is -used- in a binop, it's unclear to this compiler what's 
+//    and the value is -used- in a binop, it's unclear to this compiler what's
 //    supposed to happen, since all supported targets are byte addressable.
-// 
+//
 // -> The most reasonable assumption is to assume its future use -as- a pointer,
-//    but if the address is assigned in the else block, then this will not be known.
+//    but if the address is assigned in the else block, then this will not be
+//    known.
 //
 // -> This -could- be tracked with an additional IfContext stack that tracks all
 //    promotions to pointers and let pointer assignments clobber as the default
-//    assumed intent (simple hashset of names of variables that got pointer promoted)
+//    assumed intent (simple hashset of names of variables that got pointer
+//    promoted)
 
 // This is to alleviate pointer-arithmetic and casting woes.
 // Word = number,
@@ -203,7 +213,7 @@ public:
     m_named_extern[name] = var;
     m_extern_kind[name] = kind;
   }
-  
+
   // If an extern identifier is defined within the module
   // but not before its used in an extrn statement,
   // it should still link--but its ExprKind information
@@ -212,7 +222,7 @@ public:
   //   but implicit pointer decay in rvalue expressions will not.
   // --If the address is required, use &id, otherwise it will assume
   //   it's a scalar and load the pointer.
-  void add_foreign(const std::string& name, LLVMValue* var){
+  void add_foreign(const std::string &name, LLVMValue *var) {
     m_foreign[name] = var;
   }
 

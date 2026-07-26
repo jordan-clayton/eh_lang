@@ -2,7 +2,7 @@ BUILD=build
 SRC=src
 EXAMPLES=examples
 # NOTE: remove -Wfatalerrors once compilation errors are stamped out
-CFLAGS=-Wall -Wextra -Wfatal-errors -pedantic
+CFLAGS=-Wall -Wextra -Wfatal-errors -Wpedantic
 # DEBUGGING
 CFLAGS+=-g
 CXXFLAGS+=-std=c++17

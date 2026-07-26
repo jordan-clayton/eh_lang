@@ -1,8 +1,14 @@
 #include "ast.hpp"
 #include <cassert>
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wpedantic"
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#pragma GCC diagnostic ignored "-Wshadow"
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/Value.h>
 #include <llvm/IR/Verifier.h>
+#pragma GCC diagnostic pop
 
 // Remaining Codegen methods that need to be implemented are marked with
 // TODO: ASTNode::codegen
@@ -262,7 +268,7 @@ move_default_case_last(std::vector<std::unique_ptr<ASTStatement>> &cases) {
   int k = -1;
 
   size_t d_count = 0;
-  for (int i = 0; i < cases.size(); ++i) {
+  for (int i = 0; i < static_cast<int>(cases.size()); ++i) {
     if (cases[i]->type() == ASTType::ASTDefaultCase) {
       // If k is unset, set it to the first recognized instance.
       if (k == -1)
@@ -513,8 +519,6 @@ static LLVMExprCodegen binop_aug_assign(Binop op, ASTExpr &lhs, ASTExpr &rhs,
 static LLVMExprCodegen binop_expr(Binop op, ASTExpr &lhs, ASTExpr &rhs,
                                   Llctx &ctx) {
   auto word_type = get_word_type(ctx);
-  auto ptr_type = PointerType::get(ctx.ctx(), 0);
-  auto byte_type = Type::getInt8Ty(ctx.ctx());
   // Eval LHS,
   // Eval RHS,
   // Handle Lhs.kind != rhs.kind (ptr vs byte vs word).
@@ -1252,6 +1256,8 @@ LLVMExprCodegen ASTBinop::codegen(Llctx &ctx) {
     return binop_aug_assign(m_op, *m_lhs.get(), *m_rhs.get(), ctx);
   case BinopCategory::Expr:
     return binop_expr(m_op, *m_lhs.get(), *m_rhs.get(), ctx);
+  default:
+    assert(false && "Unreachable case in binop codegen.");
   }
 }
 LLVMExprCodegen ASTUnaryop::codegen(Llctx &ctx) {
@@ -1276,7 +1282,6 @@ LLVMExprCodegen ASTUnaryop::codegen(Llctx &ctx) {
   // can all be pre-computed at the construction of a new llc_ctx
   auto word_type = get_word_type(ctx);
   auto ptr_type = PointerType::get(ctx.ctx(), 0);
-  auto byte_type = Type::getInt8Ty(ctx.ctx());
   switch (m_op) {
   case Unop::Addr: {
     ret.kind = ExprKind::Pointer;
@@ -2092,8 +2097,8 @@ LLVMExprCodegen ASTTernary::codegen(Llctx &ctx) {
 
   LLVMExprCodegen ret;
   ret.val = phi;
-  ret.kind = ExprKind::Word;
-  return LLVMExprCodegen();
+  ret.kind = kind;
+  return ret;
 }
 // -------------STATEMENTS-------------------------------
 //
@@ -2146,6 +2151,7 @@ Value *ASTExtern::codegen(Llctx &ctx) {
       // be to be able to use it. The bit-width is going to be the same no
       // matter what, so it's expected to be fine.
       auto foreign = ctx.mod().getOrInsertGlobal(name, word_type);
+      ctx.add_foreign(name, foreign);
     }
   }
 
