@@ -14,8 +14,6 @@ string_matcher(test){
 
 main() {
   auto i, c, buffer{3}; \ 3 is the final index of the string which is the "null byte".
-  extrn getchar, putchar;
-
   i = 0;
 
   while (c = getchar() && i < 3) {

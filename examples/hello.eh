@@ -5,8 +5,10 @@ hello_world{} "Hello World!"; \ Like so
 
 main () {
   auto i, hello{5}, a, b[10], c; \Autovars need to be declared at the top level of functions
-  extrn hello_world, c_printf; \Similarly with externvars, prefix libc symbols with c_
-  extrn putchar; \This is in Eh's stdlib (but this will call libc)
+  extrn hello_world;  \ Use extern to link with global storage identifiers
+  \ Only extern functions if you want to access the address with &
+  \ This implementation does not enforce top-level declarations--but autovars must be declared before use
+
 
   a = .Nargs(); \Stdlib function, returns how many vars are on the stack.
                \Function calls can take an arbitrary number of args.
@@ -22,13 +24,13 @@ main () {
   hello{4} = 'o';
   
   if (a < 2 ) {
-    c_printf("No command line arguments passed in!*n"); \ Escape chars are escaped with *
+    printf("No command line arguments passed in!*n"); \ Escape chars are escaped with *
                                                         \ (The compiler will handle string mangling)
   } else { 
-    c_printf("Num cmd line args: %d*n", a);
+    printf("Num cmd line args: %d*n", a);
   }
   
-  c_printf("%s*n", hello);
+  printf("%s*n", hello); 
   
   \ Eh strings are null-terminated (like C).
   for(i = 0; hello_world{i}; ++i) {
