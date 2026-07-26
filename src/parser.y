@@ -373,10 +373,11 @@ list_element : numeric { $$ = std::move($1); }
                   (function/extern) is a valid identifier.
                   This then has to decay to the appropriate
                   pointer value.
+                  
                */
-               auto id = ASTGlobalIdentifier(std::move($1));
-               $$ = std::make_unique<ASTVariableExpr>(std::move(id));
-             }
+                auto id = ASTGlobalIdentifier(std::move($1));
+               $$ = std::make_unique<ASTGlobalIdentifier>(std::move(id)); 
+               }
              | string_constant {
                $$ = std::move($1);
              }
@@ -884,7 +885,7 @@ string_case : named_case statement {
             | default statement {
               std::cout << "Parsed a Default case!" << std::endl;
               /* Returns ASTDefault */ 
-              auto def = ASTDefaultCase(std::move($3));
+              auto def = ASTDefaultCase(std::move($2));
               $$ = std::make_unique<ASTDefaultCase>(std::move(def));
             }
             /* Apparently this is permissible by the grammar. 
@@ -905,7 +906,7 @@ string_case : named_case statement {
               
               /* Otherwise, we set holds_default. */
               auto sc = std::unique_ptr<ASTStringCase>(static_cast<ASTStringCase*>(s_case.release()));
-              sc -> holds_default = true;
+              sc -> holds_default() = true;
               $$ = std::move(sc);
               
             }
@@ -955,7 +956,7 @@ word_case_list : word_case {
 word_case : w_label statement { 
             auto cmp = std::vector<std::pair<std::unique_ptr<ASTExpr>, std::unique_ptr<ASTExpr>>>{};
             cmp.push_back(std::move($1));
-            auto w_case = ASTWordCase(std::move(cmp), std::move($3));
+            auto w_case = ASTWordCase(std::move(cmp), std::move($2));
             $$ = std::make_unique<ASTWordCase>(std::move(w_case));
           }
           | w_label word_case { 
@@ -970,7 +971,7 @@ word_case : w_label statement {
                to the ASTWordCase constructor.
 
             */ 
-            auto w_case = std::move($3);
+            auto w_case = std::move($2);
             auto a_type = w_case -> type();
             assert((a_type == ASTType::ASTWordCase || a_type == ASTType::ASTDefaultCase) && "Type mismatch in Word-Case parsing.");
 
@@ -988,7 +989,7 @@ word_case : w_label statement {
           | default statement {
             std::cout << "Parsed a Default case!" << std::endl;
             /* This has to return ASTDefault.  */
-            auto def = ASTDefaultCase(std::move($3));
+            auto def = ASTDefaultCase(std::move($2));
             $$ = std::make_unique<ASTDefaultCase>(std::move(def));
           }
           | default word_case {
@@ -999,7 +1000,7 @@ word_case : w_label statement {
               assert(false && "TODO: error message for multiple default word cases.");
             }
             auto wc = std::unique_ptr<ASTWordCase>(static_cast<ASTWordCase*>(w_case.release()));
-            wc -> holds_default = true;
+            wc -> holds_default() = true;
             $$ = std::move(wc);
           }
           ;

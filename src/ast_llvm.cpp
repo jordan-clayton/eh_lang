@@ -382,6 +382,7 @@ static LLVMExprCodegen binop_assignment(ASTExpr &lhs, ASTExpr &rhs,
     auto val = bitcast_to_byte(r_eval.val, r_eval.kind, ctx);
     ctx.builder().CreateStore(val, l_addr);
     ret.val = val;
+    break;
   }
   default:
     assert(false && "Missing assertion in LHS address/Kind deduction.");
@@ -1420,6 +1421,7 @@ Value *ASTWordDeref::address(Llctx &ctx) {
     // Create a load instruction.
     rhs.val = ctx.builder().CreateLoad(type, rhs.val);
     rhs.kind = ExprKind::Word;
+    break;
   }
   case ExprKind::Function:
   case ExprKind::Unknown:
@@ -1449,6 +1451,7 @@ Value *ASTWordDeref::address(Llctx &ctx) {
       lhs.val = ctx.builder().CreateLoad(type, lhs.val);
       lhs.kind = ExprKind::Word;
     }
+    break;
   }
 
   case ExprKind::Function:
@@ -1540,6 +1543,7 @@ Value *ASTStringDeref::address(Llctx &ctx) {
     // Create a load instruction.
     rhs.val = ctx.builder().CreateLoad(word_type, rhs.val);
     rhs.kind = ExprKind::Word;
+    break;
   }
 
   case ExprKind::Function:
@@ -1568,6 +1572,7 @@ Value *ASTStringDeref::address(Llctx &ctx) {
       lhs.val = ctx.builder().CreateLoad(word_type, lhs.val);
       lhs.kind = ExprKind::Word;
     }
+    break;
   }
 
   case ExprKind::Function:

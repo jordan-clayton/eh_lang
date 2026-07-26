@@ -36,6 +36,12 @@ void ASTFnDefn::print_node(size_t depth) {
   std::cout << "block: " << std::endl;
   m_block->print_node(depth + 1);
 }
+void ASTGlobalIdentifier::print_node(size_t depth) {
+  print_branch_chars(depth);
+  std::cout << "ASTGlobalIdentifier: " << std::endl;
+  print_branch_chars(depth);
+  std::cout << "name: " << m_name << std::endl;
+}
 void ASTGlobalNumber::print_node(size_t depth) {
   print_branch_chars(depth);
   std::cout << "ASTGlobalNumber: " << std::endl;
@@ -331,7 +337,7 @@ void ASTFor::print_node(size_t depth) {
 
   print_branch_chars(depth);
   std::cout << "end: " << std::endl;
-  m_end->print_node(depth + 1);
+  m_test->print_node(depth + 1);
 
   print_branch_chars(depth);
   std::cout << "step: " << std::endl;

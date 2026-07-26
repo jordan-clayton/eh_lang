@@ -1,11 +1,13 @@
 #pragma once
 #include <string_view>
 
+enum class BinopCategory { Assign, AugAssign, Expr };
 // It might be better to use explicit ASTAssign/ASTAugmentedAssign
 // For now, it's fine, but the type-based dispatch would result
 // in less code to manage.
 // -> though this is -probably- going to make for faster code.
-enum class BinopCategory { um clas // These s // t   Assign,
+enum class Binop {
+  Assign,
   PlusEq,
   MinusEq,
   TimesEq,
@@ -106,7 +108,7 @@ constexpr BinopCategory binop_category(Binop b) {
   switch (b) {
   case Binop::Assign:
     return BinopCategory::Assign;
-  case Binop::PlusEq: 
+  case Binop::PlusEq:
   case Binop::MinusEq:
   case Binop::TimesEq:
   case Binop::DivEq:
@@ -122,10 +124,10 @@ constexpr BinopCategory binop_category(Binop b) {
   }
 }
 
-    m class Unop {
+enum class Unop {
   Addr,
- 
-
+  Deref,
+  Neg,
   Lnot,
   // ~ Bit complement, one's complement.
   Bitnot,

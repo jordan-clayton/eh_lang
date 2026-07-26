@@ -138,6 +138,7 @@ public:
   // This has to lookup in the external and function tables to find the correct
   // value.
   LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
+  virtual void print_node(size_t depth) override;
 };
 
 class ASTGlobalArray : public ASTStatement {
