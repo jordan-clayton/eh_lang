@@ -2,6 +2,7 @@
 #include "compiler_context.hpp"
 #include "driver.hpp"
 #include "link.hpp"
+#include "llvm_output.hpp"
 #include <cassert>
 #include <filesystem>
 #include <iostream>
@@ -53,9 +54,7 @@ int main(int argc, char **argv) {
   // system's temporary folder.
   temp_directory = fs::temp_directory_path();
 
-  // TODO: initialize llvm.
-  // TODO: this predicates on the llvm stuff to be implemented, first, lol.
-
+  initialize_llvm();
   // Set up the extension based on the compiler context.
   // Assume we're emitting binary, only change if we don't.
   auto ext = "o";
@@ -184,9 +183,19 @@ void process_file(CompilerContext const &ctx, const fs::path &file) {
   //
   // There -shouldn't- be any infinite recursion, but I've yet to
   // test that claim, so there could be bugs.
+  // TODO: remove this later -- for now, debugging is handy.
   program->print_node(0);
-
-  TODO("Generate llvm ir from the AST.");
+  // Construct an llvm Ir driver and give it the ast.
+  // At this point the ast gets consumed
+  // --> i.e. if the original AST (not llvm's ast) is required,
+  // --> do whatever needs to be done -first-
+  // --> It's assumed to be no longer needed after IR.
+  auto ir_driver = LlvmIrDriver(file.string(), std::move(program));
+  res = ir_driver.generate_ir();
+  if (!res) {
+    std::cerr << "Malformed Ir." << std::endl;
+    TODO("Implement llvm error stuff.");
+  }
 
   TODO("Handle llvm optimization.");
 

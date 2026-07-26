@@ -1,5 +1,6 @@
 #include "ast.hpp"
 #include <cassert>
+#include <iostream>
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wpedantic"
@@ -30,7 +31,7 @@
 // - Similarly, review calls to CreateBr (terminators) to make sure that
 //   insertion is happening in a new block.
 //
-// - If that's invariant, then the defensive "getTerminator()" trick
+// - If that's invariant, then the defensive "hasTerminator()" trick
 //   is unnecessary and can just be emitted (to be removed by llvm).
 
 using namespace llvm;
@@ -337,6 +338,10 @@ static LLVMExprCodegen binop_assignment(ASTExpr &lhs, ASTExpr &rhs,
   if (lhs.type() == ASTType::ASTWordDeref) {
     l_kind = ExprKind::Word;
     auto &node = static_cast<ASTWordDeref &>(lhs);
+    l_addr = node.address(ctx);
+  } else if (lhs.type() == ASTType::ASTStringDeref) {
+    l_kind = ExprKind::Byte;
+    auto &node = static_cast<ASTStringDeref &>(lhs);
     l_addr = node.address(ctx);
   } else {
     // Otherwise, we have to perform a symbol lookup.
@@ -884,6 +889,7 @@ LLVMExprCodegen binop_shape_4(Binop op, LLVMExprCodegen lhs,
 //--------------GLOBAL---------------------------------
 
 Value *ASTFnDefn::codegen(Llctx &ctx) {
+  std::cout << "Processing AST Fn defn" << std::endl;
   // Clear the context to start creating a new fn.
   ctx.start_new_function();
 
@@ -953,7 +959,7 @@ Value *ASTFnDefn::codegen(Llctx &ctx) {
   m_block->codegen(ctx);
   // Get the location of the cursor to check if it has a return value.
   auto end_block = ctx.builder().GetInsertBlock();
-  if (!end_block->getTerminator()) {
+  if (!end_block->hasTerminator()) {
     // Create an implicit return
     auto ret_val = UndefValue::get(word_type);
     ctx.builder().CreateRet(ret_val);
@@ -993,6 +999,7 @@ Value *ASTGlobalNumber::codegen(Llctx &ctx) {
 }
 
 Value *ASTGlobalArray::codegen(Llctx &ctx) {
+  std::cout << "Processing AST Global Array" << std::endl;
   // Perform the size tiebreak for the allocation
   auto size = std::max(m_size + 1, m_initial_values.size());
 
@@ -1064,6 +1071,7 @@ Value *ASTGlobalArray::codegen(Llctx &ctx) {
 //         string instead of ASTStringConst,
 //         Then reduce the branch to just the size tiebreak and string resize.
 Value *ASTGlobalString::codegen(Llctx &ctx) {
+  std::cout << "Processing AST Global String" << std::endl;
   // Perform the size tiebreak for the allocation
   size_t size;
   std::string str{};
@@ -1121,6 +1129,7 @@ Value *ASTGlobalString::codegen(Llctx &ctx) {
 // stored in an array are callable.
 //
 LLVMExprCodegen ASTGlobalIdentifier::codegen(Llctx &ctx) {
+  std::cout << "Processing AST Global Identifier" << std::endl;
   // Get the pointer value from the ctx global identifier tables.
 
   // These are all guaranteed to be Constant*, so they can be cast and then
@@ -1141,7 +1150,11 @@ LLVMExprCodegen ASTGlobalIdentifier::codegen(Llctx &ctx) {
 }
 //--------------EXPRESSIONS-----------------------------
 
+// ** maybe propagate unknowns back up to where it's more relevant.
+// -- It's only a bit sticky with function calls, so maybe don't.
+// -- Not sure.
 LLVMExprCodegen ASTVariableExpr::codegen(Llctx &ctx) {
+  std::cout << "Processing AST VariableExpr" << std::endl;
   // Perform the lookup
   auto pair = lookup_addr(ctx, m_name);
   // If it's unknown, then this is considered a semantic violation
@@ -1163,6 +1176,8 @@ LLVMExprCodegen ASTVariableExpr::codegen(Llctx &ctx) {
     break;
   }
   case ExprKind::Unknown: {
+    // The actual unknown identifier would be helpful.
+    std::cerr << "Unknown name: " << m_name << std::endl;
     assert(false && "TODO: proper error handling for use-before-declare.");
   }
   default:
@@ -1179,6 +1194,7 @@ LLVMExprCodegen ASTVariableExpr::codegen(Llctx &ctx) {
 }
 
 LLVMExprCodegen ASTExprList::codegen(Llctx &ctx) {
+  std::cout << "Processing AST ExprList" << std::endl;
   auto size = m_exprs.size();
   auto ptr_size = ctx.mod().getDataLayout().getPointerSizeInBits();
   // This deals exclusively in words.
@@ -1248,6 +1264,7 @@ LLVMExprCodegen ASTExprList::codegen(Llctx &ctx) {
 
 // The complexity is buried in the above binop functions.
 LLVMExprCodegen ASTBinop::codegen(Llctx &ctx) {
+  std::cout << "Processing AST Binop" << std::endl;
   auto binop_cat = binop_category(m_op);
   switch (binop_cat) {
   case BinopCategory::Assign:
@@ -1261,6 +1278,7 @@ LLVMExprCodegen ASTBinop::codegen(Llctx &ctx) {
   }
 }
 LLVMExprCodegen ASTUnaryop::codegen(Llctx &ctx) {
+  std::cout << "Processing ASTUnary" << std::endl;
   // Valid unary operations are:
   // - Unop::Addr***
   // - Unop::Neg -> negate
@@ -1502,6 +1520,7 @@ Value *ASTWordDeref::address(Llctx &ctx) {
 }
 
 LLVMExprCodegen ASTWordDeref::codegen(Llctx &ctx) {
+  std::cout << "Processing ASTWordDeref" << std::endl;
   auto type = get_word_type(ctx);
   auto addr = address(ctx);
 
@@ -1619,6 +1638,7 @@ Value *ASTStringDeref::address(Llctx &ctx) {
 }
 
 LLVMExprCodegen ASTStringDeref::codegen(Llctx &ctx) {
+  std::cout << "Processing ASTStringDeref" << std::endl;
   auto type = Type::getInt8Ty(ctx.ctx());
   Value *addr = address(ctx);
 
@@ -1654,6 +1674,7 @@ LLVMExprCodegen ASTStringDeref::codegen(Llctx &ctx) {
 // case into a utility function. Most of the code between Pre and PostIncDec is
 // identical.
 LLVMExprCodegen ASTPreIncDec::codegen(Llctx &ctx) {
+  std::cout << "Processing ASTPreIncDec" << std::endl;
   // These are only valid on lvalues/names: ASTWordDeref, ASTVariableExpr,
   // (ASTStringDeref is a byte-name).
 
@@ -1764,6 +1785,7 @@ LLVMExprCodegen ASTPreIncDec::codegen(Llctx &ctx) {
 // TODO: Once the above method gets factored out into a utility function,
 // replace it so that this becomes a function call and then do the subtraction.
 LLVMExprCodegen ASTPostIncDec::codegen(Llctx &ctx) {
+  std::cout << "Processing ASTPostIncDec" << std::endl;
   // These are only valid on lvalues/names: ASTWordDeref, ASTVariableExpr,
   // (ASTStringDeref is a byte-name).
 
@@ -1879,6 +1901,7 @@ LLVMExprCodegen ASTPostIncDec::codegen(Llctx &ctx) {
 }
 
 LLVMExprCodegen ASTFnCall::codegen(Llctx &ctx) {
+  std::cout << "Processing ASTFnCall" << std::endl;
   auto word_type = get_word_type(ctx);
   auto ptr_type = PointerType::get(ctx.ctx(), 0);
   // Functions are all implicitly variadic, but the stack frame is handled by
@@ -1893,7 +1916,22 @@ LLVMExprCodegen ASTFnCall::codegen(Llctx &ctx) {
   // -> Provided the implementation is correct for a correct piece of code,
   //    then it follows that the user has most likely made an error calling a
   //    non callable.
-  auto callee = m_lvalue->codegen(ctx);
+
+  // WHOOPS.
+  LLVMExprCodegen callee;
+  if (m_lvalue->type() == ASTType::ASTVariableExpr) {
+    auto &node = *static_cast<ASTVariableExpr *>(m_lvalue.get());
+    auto addr_p = lookup_addr(ctx, node.name());
+    if (addr_p.second == ExprKind::Unknown) {
+      callee.kind = addr_p.second;
+    } else {
+      // Otherwise, try for a function/array address.
+      callee = m_lvalue->codegen(ctx);
+    }
+  } else {
+
+    callee = m_lvalue->codegen(ctx);
+  }
   if (callee.kind == ExprKind::Unknown) {
     // The only way for this to be Unknown is by lookup, so
     // that means the expr has to be of type ASTVariableExpr.
@@ -1953,6 +1991,7 @@ LLVMExprCodegen ASTFnCall::codegen(Llctx &ctx) {
   return ret;
 }
 LLVMExprCodegen ASTNumber::codegen(Llctx &ctx) {
+  std::cout << "Processing ASTNumber" << std::endl;
   // Get the target's "word" size.
   auto ptr_size = ctx.mod().getDataLayout().getPointerSizeInBits();
   // Get the LLVM repr for said word.
@@ -1970,6 +2009,7 @@ LLVMExprCodegen ASTNumber::codegen(Llctx &ctx) {
 }
 
 LLVMExprCodegen ASTByte::codegen(Llctx &ctx) {
+  std::cout << "Processing ASTByte" << std::endl;
   // NOTE: this requires llvm version >= 22.
   auto type = Type::getByte8Ty(ctx.ctx());
 
@@ -1991,6 +2031,7 @@ LLVMExprCodegen ASTByte::codegen(Llctx &ctx) {
 // ASTGlobalString within the current translation unit.
 // ASTGlobalString needs to be handled differently.
 LLVMExprCodegen ASTStringConst::codegen(Llctx &ctx) {
+  std::cout << "Processing ASTStringConst" << std::endl;
   // This creates a constant string array to be
   // emplaced in the global ".data" section
   auto data = ConstantDataArray::getString(ctx.ctx(), m_value, true);
@@ -2037,6 +2078,7 @@ LLVMExprCodegen ASTTwitOp::codegen(Llctx &ctx) {
 }
 
 LLVMExprCodegen ASTTernary::codegen(Llctx &ctx) {
+  std::cout << "Processing ASTTernary" << std::endl;
   auto type = get_word_type(ctx);
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
   assert(parent_fn && "A ternary can only be inside a function.");
@@ -2106,6 +2148,7 @@ LLVMExprCodegen ASTTernary::codegen(Llctx &ctx) {
 //    -- If these all end up returning nullptr (lol),
 //    -- then switch the function signature.
 Value *ASTAuto::codegen(Llctx &ctx) {
+  std::cout << "Processing ASTAuto" << std::endl;
   // -> Loop through and codegen everything
   // -> Variable declarations are statements and update the symbol tables
   // accordingly.
@@ -2121,6 +2164,7 @@ Value *ASTAuto::codegen(Llctx &ctx) {
 }
 
 Value *ASTExtern::codegen(Llctx &ctx) {
+  std::cout << "Processing ASTExtern" << std::endl;
   // NOTE: REMEMBER TO DOCUMENT THIS DECISION.
   // While it's -techincally- a use-before-declare bug if someone extern's a
   // global external before it's declared, it's more of a pain to implement
@@ -2158,6 +2202,7 @@ Value *ASTExtern::codegen(Llctx &ctx) {
   return nullptr;
 }
 Value *ASTScalarVariable::codegen(Llctx &ctx) {
+  std::cout << "Processing ASTScalarVariable" << std::endl;
   // Create an alloca for a "word" at the beginning of the function block.
   // get the parent (function).
   auto fn = ctx.builder().GetInsertBlock()->getParent();
@@ -2186,6 +2231,7 @@ Value *ASTScalarVariable::codegen(Llctx &ctx) {
   return alloca;
 }
 Value *ASTArrayVariable::codegen(Llctx &ctx) {
+  std::cout << "Processing ASTArrayVariable" << std::endl;
   // Create an alloca for an array of words  at the beginning of the function
   // block. get the parent (function).
   auto fn = ctx.builder().GetInsertBlock()->getParent();
@@ -2212,6 +2258,7 @@ Value *ASTArrayVariable::codegen(Llctx &ctx) {
 }
 
 Value *ASTStringVariable::codegen(Llctx &ctx) {
+  std::cout << "Processing ASTStringVariable" << std::endl;
   // To my knowledge, llvm uses i8* for its strings, so this
   // will effectively be an i8 array.
 
@@ -2238,6 +2285,7 @@ Value *ASTStringVariable::codegen(Llctx &ctx) {
 }
 
 Value *ASTGoto::codegen(Llctx &ctx) {
+  std::cout << "Processing ASTGoto" << std::endl;
   auto block = ctx.get_goto_block(m_label);
   assert(block && "TODO: handle error for goto use-before-label.");
   // Create an unconditional branch (jump) to the goto block.
@@ -2255,6 +2303,7 @@ Value *ASTGoto::codegen(Llctx &ctx) {
 }
 
 Value *ASTLabel::codegen(Llctx &ctx) {
+  std::cout << "Processing ASTLabel" << std::endl;
   // Create the start of another "basic block" with insertion point,
   // then place in the Llctx for lookup.
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
@@ -2279,6 +2328,7 @@ Value *ASTLabel::codegen(Llctx &ctx) {
 // a scalar (i.e. Bitcast to size_t here), and then bitcast to what it needs
 // to be, higher up in the tree.
 Value *ASTReturn::codegen(Llctx &ctx) {
+  std::cout << "Processing ASTReturn" << std::endl;
   Value *ret_val;
   auto type = get_word_type(ctx);
 
@@ -2308,6 +2358,7 @@ Value *ASTReturn::codegen(Llctx &ctx) {
 }
 
 Value *ASTIf::codegen(Llctx &ctx) {
+  std::cout << "Processing ASTIf" << std::endl;
   auto type = get_word_type(ctx);
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
   assert(parent_fn && "An if statement can only appear within a function.");
@@ -2339,7 +2390,7 @@ Value *ASTIf::codegen(Llctx &ctx) {
     // If the else block doesn't result in a return,
     // create an unconditional branch to the "merge"
     // to continue the function.
-    if (!else_bb->getTerminator())
+    if (!else_bb->hasTerminator())
       ctx.builder().CreateBr(merge);
   }
   // No else block, just create a branch to then/merge
@@ -2356,7 +2407,7 @@ Value *ASTIf::codegen(Llctx &ctx) {
   // --This should actually be an invariant, but keep it here for now
   //   and remove it once it's shown the invariant holds.
   then = ctx.builder().GetInsertBlock();
-  if (!then->getTerminator())
+  if (!then->hasTerminator())
     ctx.builder().CreateBr(merge);
 
   // Set the builder to point to the "merge" block for the rest of the function.
@@ -2365,7 +2416,7 @@ Value *ASTIf::codegen(Llctx &ctx) {
 }
 
 Value *ASTFor::codegen(Llctx &ctx) {
-
+  std::cout << "Processing ASTFor" << std::endl;
   auto type = get_word_type(ctx);
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
   assert(parent_fn && "An if statement can only appear within a function.");
@@ -2410,7 +2461,7 @@ Value *ASTFor::codegen(Llctx &ctx) {
   // Since statements can have arbitrary control flow, we need to
   // keep things up to date and check for another terminator first.
   then = ctx.builder().GetInsertBlock();
-  if (!then->getTerminator())
+  if (!then->hasTerminator())
     ctx.builder().CreateBr(incr);
 
   // Emit the increment step.
@@ -2431,6 +2482,7 @@ Value *ASTFor::codegen(Llctx &ctx) {
 //    back into the "then" body.
 //
 Value *ASTWhile::codegen(Llctx &ctx) {
+  std::cout << "Processing ASTWhile" << std::endl;
   auto type = get_word_type(ctx);
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
   assert(parent_fn && "An if statement can only appear within a function.");
@@ -2471,7 +2523,7 @@ Value *ASTWhile::codegen(Llctx &ctx) {
 
   // Emit a branch back to the cond if we don't already have a terminator.
   then = ctx.builder().GetInsertBlock();
-  if (!then->getTerminator())
+  if (!then->hasTerminator())
     ctx.builder().CreateBr(cond);
 
   // Set the builder to point to the merge block for the rest of the parent
@@ -2482,6 +2534,7 @@ Value *ASTWhile::codegen(Llctx &ctx) {
 
 // Similar idea as ASTWhile, except unconditional branch back into "then".
 Value *ASTRepeat::codegen(Llctx &ctx) {
+  std::cout << "Processing ASTRepeat" << std::endl;
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
   assert(parent_fn && "A repeat block can only be in a function.");
 
@@ -2501,7 +2554,7 @@ Value *ASTRepeat::codegen(Llctx &ctx) {
   // Create uncondional branch back to then
   // In wherever BB we end up, emit a jump back to the top of "then"
   // If we don't already have a terminator, unconditionally jump back to "then"
-  if (!ctx.builder().GetInsertBlock()->getTerminator())
+  if (!ctx.builder().GetInsertBlock()->hasTerminator())
     ctx.builder().CreateBr(then);
 
   // Set the insertion point to the merge block to continue emitting code.
@@ -2511,6 +2564,7 @@ Value *ASTRepeat::codegen(Llctx &ctx) {
   return nullptr;
 }
 Value *ASTLoopControl::codegen(Llctx &ctx) {
+  std::cout << "Processing ASTLoopControl" << std::endl;
   // --- next/break aren't supposed to be used in loop contexts,
   // --- but it's not necessarily an error, I suppose?
   auto loop_ctx = ctx.loop_top();
@@ -2537,6 +2591,7 @@ Value *ASTLoopControl::codegen(Llctx &ctx) {
 // NOTE: break-select semantics  aren't part of this language, so don't push a
 // loop context.
 Value *ASTWordSelect::codegen(Llctx &ctx) {
+  std::cout << "Processing ASTWordSelect" << std::endl;
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
   assert(parent_fn && "No parent function in ASTWordCase.");
   // Create a merge block for -after-
@@ -2590,6 +2645,7 @@ Value *ASTWordSelect::codegen(Llctx &ctx) {
   return nullptr;
 }
 Value *ASTWordCase::codegen(Llctx &ctx) {
+  std::cout << "Processing ASTWordCase" << std::endl;
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
   assert(parent_fn && "No parent function in ASTWordCase.");
   auto select_ctx = ctx.select_top();
@@ -2645,7 +2701,7 @@ Value *ASTWordCase::codegen(Llctx &ctx) {
   // see ASTStringCase for full comment explanation.
   // This invariant is expected to hold, but until proven,
   // this is guarded against.
-  if (!then->getTerminator())
+  if (!then->hasTerminator())
     ctx.builder().CreateBr(s_ctx.b_merge);
   return nullptr;
 
@@ -2666,7 +2722,7 @@ Value *ASTWordCase::codegen(Llctx &ctx) {
 //  -- if neither s1 nor s2 are null-terminated, then the function -will-
 //     crash, since it's OOB, but that responsibility falls on the programmer.
 Value *ASTStringSelect::codegen(Llctx &ctx) {
-
+  std::cout << "Processing ASTStringSelect" << std::endl;
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
   auto merge = BasicBlock::Create(ctx.ctx(), "sselect_merge", parent_fn);
 
@@ -2732,6 +2788,7 @@ Value *ASTStringSelect::codegen(Llctx &ctx) {
 }
 
 Value *ASTStringCase::codegen(Llctx &ctx) {
+  std::cout << "Processing ASTStringCase" << std::endl;
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
   assert(parent_fn && "No parent function in ASTStringCase.");
   auto select_ctx = ctx.select_top();
@@ -2829,7 +2886,7 @@ Value *ASTStringCase::codegen(Llctx &ctx) {
   // case -statements- (not cases) dont have implicit fallthrough.
   // Again, this -should- be invariant, but it may not be.
   // Until that's demonstrated, keep the terminator check.
-  if (!then->getTerminator())
+  if (!then->hasTerminator())
     ctx.builder().CreateBr(s_ctx.b_merge);
 
   if (m_holds_default) {
@@ -2847,6 +2904,7 @@ Value *ASTStringCase::codegen(Llctx &ctx) {
   return nullptr;
 }
 Value *ASTDefaultCase::codegen(Llctx &ctx) {
+  std::cout << "Processing ASTDefaultCase" << std::endl;
   // Get the select context.
   auto select_ctx = ctx.select_top();
   assert(select_ctx && "Default Case outside select statemet.");
@@ -2865,7 +2923,7 @@ Value *ASTDefaultCase::codegen(Llctx &ctx) {
   ctx.builder().SetInsertPoint(bb);
   m_block->codegen(ctx);
   // If there's no terminator after codegen, branch always to merge.
-  if (!ctx.builder().GetInsertBlock()->getTerminator())
+  if (!ctx.builder().GetInsertBlock()->hasTerminator())
     ctx.builder().CreateBr(s_ctx.b_merge);
 
   // Create a dead_bb to avoid additional terminator problem.
@@ -2877,6 +2935,7 @@ Value *ASTDefaultCase::codegen(Llctx &ctx) {
 
 // TODO: ASTTwit::codegen
 Value *ASTTwit::codegen(Llctx &ctx) {
+  std::cout << "Processing ASTTwit" << std::endl;
   assert(false && "TODO: handle ASTTwit");
   return nullptr;
 }
@@ -2885,6 +2944,7 @@ Value *ASTTwit::codegen(Llctx &ctx) {
 // (written in C, still TODO).
 // The going implementation is just going to signal disable/enable.
 Value *ASTInterruptControl::codegen(Llctx &ctx) {
+  std::cout << "Processing ASTInterruptControl" << std::endl;
   // Get the "void" type
   auto type = Type::getVoidTy(ctx.ctx());
   FunctionCallee callee;
@@ -2903,6 +2963,7 @@ Value *ASTInterruptControl::codegen(Llctx &ctx) {
   return nullptr;
 }
 Value *ASTStatementList::codegen(Llctx &ctx) {
+  std::cout << "Processing ASTStatementList" << std::endl;
   for (auto &stmt : m_statements) {
     stmt->codegen(ctx);
   }
@@ -2912,8 +2973,12 @@ Value *ASTStatementList::codegen(Llctx &ctx) {
 // just skip codegen.
 // The only "NOP"s in this language are empty statements.
 // If that changes, set this to emit something like 0 xor 0
-Value *ASTNop::codegen(Llctx &ctx) { return nullptr; }
+Value *ASTNop::codegen(Llctx &ctx) {
+  std::cout << "Processing ASTNop" << std::endl;
+  return nullptr;
+}
 Value *ASTExpressionStatement::codegen(Llctx &ctx) {
+  std::cout << "Processing ASTExpressionStatement" << std::endl;
   // NOTE: if changing statement Fn signatures to just be void (likely)
   // just emit the codegen and don't do anything with the val.
   return (m_expr->codegen(ctx)).val;

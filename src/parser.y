@@ -52,7 +52,7 @@
   /* Define yylex: must have the same signature in lexer.l  */
   yy::Parser::symbol_type yylex(void *yyscanner, yy::location& loc, ParserDriver& driver);
   bool valid_word_case_list(const std::vector<std::unique_ptr<ASTStatement>>& cases);
-  
+  std::unique_ptr<ASTExpr> check_swap_args_nargs(std::unique_ptr<ASTExpr> id, std::vector<std::unique_ptr<ASTExpr>> params); 
 }
 
  /* NOTE: I think it -should- be possible to handle the manifests (macros)
@@ -1304,9 +1304,14 @@ value : LMOE value RMOE {
               YYABORT;
              }
         } 
+        
          /* Handle the stdllib Nargs and Arg here after validating lvalues. */
-        auto fn_call = ASTFnCall(std::move(id), std::move($3));
-        $$ = std::make_unique<ASTFnCall>(std::move(fn_call));
+         /* Name mangling isn't done yet--change this code--and bury it once
+            things become a bit more concrete.
+            -- For now this is just a bandaid to get the 
+               codegen going for example programs.
+         */
+        $$ = check_swap_args_nargs(std::move(id), std::move($3));
       }
       | value INC %prec POSTFIX { 
         /* This is postinc/dec -> return ASTPost...
@@ -1802,3 +1807,27 @@ bool valid_word_case_list(const std::vector<std::unique_ptr<ASTStatement>>& case
 void yy::Parser::error(const yy::location& l, const std::string& m) {
   std::cerr << l << ": " << m << std::endl;
 }
+
+ std::unique_ptr<ASTExpr> check_swap_args_nargs(std::unique_ptr<ASTExpr> id, std::vector<std::unique_ptr<ASTExpr>> params){
+  if (id -> type() == ASTType::ASTVariableExpr) {
+    auto &var = *static_cast<ASTVariableExpr*>(id.get());
+
+    if (var.name() == ".Nargs") {
+      std::cout << "Parsed nargs!" << std::endl;
+      auto swap = ASTVariableExpr("__EhNargs");
+      return std::make_unique<ASTVariableExpr>(std::move(swap));
+    }
+    
+    if (var.name() == ".Arg") {
+      std::cout << "Parsed .Arg!" << std::endl;
+      auto lhs = std::make_unique<ASTVariableExpr>("__EhArg");
+      // This should be a proper error msg.
+      assert(params.size() == 1 && "Invalid number of arguments sent to .Arg");
+      auto swap = ASTWordDeref(std::move(lhs), std::move(params[0]));
+      return std::make_unique<ASTWordDeref>(std::move(swap));
+    }
+  } 
+
+  auto fn_call = ASTFnCall(std::move(id), std::move(params));
+  return std::make_unique<ASTFnCall>(std::move(fn_call));
+ }

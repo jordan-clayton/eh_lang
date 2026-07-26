@@ -3,8 +3,17 @@
 #include "location.hh"
 #include "parser.hpp"
 
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wpedantic"
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#pragma GCC diagnostic ignored "-Wshadow"
+#include <llvm/IR/Verifier.h>
+#pragma GCC diagnostic pop
+
 // This is highly unlikely to remain.
 #define FILE_ERROR -128
+
+using namespace llvm;
 
 bool ParserDriver::parse() {
   // Open up the input file and set up the scanner.
@@ -65,5 +74,10 @@ void ParserDriver::scan_end() {
 }
 
 bool LlvmIrDriver::generate_ir() {
-  assert(false && "TODO: implement generate_ir()");
+  // Right now, there -are- no explicit error/warning codes implemented.
+  // The codegen just crashes/fails with malformed programs and bugs.
+  // --These are TODO, along with debug information.
+  m_ast->codegen(m_llvm_ctx);
+  // verifyModule returns -true- on a malformed module.
+  return !verifyModule(m_llvm_ctx.mod(), &errs());
 }
