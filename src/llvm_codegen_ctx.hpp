@@ -51,8 +51,30 @@ struct SelectContext {
 // Such that ++p and p++, and additional binops can instead turn into GEP's
 // such that the original word-pointer semantics can be replicated.
 // ** if this does end up being the decision, remember to document it.
+
+// NOTE: one major caveat and likely big pain point is in branching.
+// If a scalar autovar gets assigned an address in one branch,
+// and a pointer in the other, the IF branch will always decide,
+// what the variable is, regardless of how it's used later.
+// (And while that would be a -wild- program, it still is -legal-)
+// --the "pointer arithmetic" I'm emulating was doine in HW, so it didn't matter.
+
+// - In most contexts where it ends up used, this will at most just force an
+//   unnecessary IntToPointer 
+//   (since it's assumed "Pointer" and not "Array", is a word autovar holding a pointer)
+
+// - Where it's likely to cause inconsistency is future binops.
+// -> though again, if one branch is pointer, and one is scalar,
+//    and the value is -used- in a binop, it's unclear to this compiler what's 
+//    supposed to happen, since all supported targets are byte addressable.
+// 
+// -> The most reasonable assumption is to assume its future use -as- a pointer,
+//    but if the address is assigned in the else block, then this will not be known.
 //
-//
+// -> This -could- be tracked with an additional IfContext stack that tracks all
+//    promotions to pointers and let pointer assignments clobber as the default
+//    assumed intent (simple hashset of names of variables that got pointer promoted)
+
 // This is to alleviate pointer-arithmetic and casting woes.
 // Word = number,
 // Pointer = Word pointer (default implied pointer)
@@ -121,7 +143,15 @@ class LlvmCodegenCtx {
   // slow.).
   std::unordered_map<std::string, LLVMFunction *> m_named_fns{};
 
+  // FnArgs
+  std::unordered_map<std::string, LLVMValue *> m_fn_args{};
+
   // LOCAL:
+  // ** Storing Alloca* is getting really annoying for
+  //    implementation tricks
+  // ** For now it's probably still fine, but Value* would be a lot
+  //    more flexible.
+  //    Narg/Arg are the current pain point, but they can go in fn_args
   std::unordered_map<std::string, LLVMAllocaInst *> m_named_auto{};
   std::unordered_map<std::string, ExprKind> m_auto_kind{};
 
@@ -150,6 +180,14 @@ public:
   auto mod() & -> LLVMMod & { return *m_module; }
   auto mod_raw() -> LLVMMod * { return m_module.get(); }
 
+  void add_function(const std::string &name, LLVMFunction *fn) {
+    m_named_fns[name] = fn;
+  }
+
+  void add_fn_arg(const std::string &name, LLVMValue *arg) {
+    m_fn_args[name] = arg;
+  }
+
   void add_auto(const std::string &name, LLVMAllocaInst *var) {
     m_named_auto[name] = var;
   }
@@ -164,6 +202,18 @@ public:
   void add_extern(const std::string &name, LLVMValue *var, ExprKind kind) {
     m_named_extern[name] = var;
     m_extern_kind[name] = kind;
+  }
+  
+  // If an extern identifier is defined within the module
+  // but not before its used in an extrn statement,
+  // it should still link--but its ExprKind information
+  // gets lost.
+  // --For the most part, it should be expected to still behave properly,
+  //   but implicit pointer decay in rvalue expressions will not.
+  // --If the address is required, use &id, otherwise it will assume
+  //   it's a scalar and load the pointer.
+  void add_foreign(const std::string& name, LLVMValue* var){
+    m_foreign[name] = var;
   }
 
   void add_visible_extern(const std::string &name, ExternIdKind kind) {
@@ -207,6 +257,15 @@ public:
       return nullptr;
     }
     return &m_select_stack.back();
+  }
+
+  LLVMValue *get_fn_arg(const std::string &name) {
+    auto it = m_fn_args.find(name);
+    if (it != m_fn_args.end()) {
+      return it->second;
+    } else {
+      return nullptr;
+    }
   }
 
   LLVMAllocaInst *get_auto(const std::string &name) {
@@ -298,6 +357,15 @@ public:
     clear_autovars();
     clear_extern_visibility();
     clear_goto_blocks();
+
+    // Clear the function arguments table.
+    m_fn_args.clear();
+
+    // TODO: remove these asserts once inevitable bugs are stomped
+    assert(m_select_stack.empty() &&
+           "Select stack not empty on function clear.");
+    assert(m_loop_context_stack.empty() &&
+           "Loop context stack not empty on function clear.");
   }
 
   void clear_autovars() {

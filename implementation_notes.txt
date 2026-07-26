@@ -1,129 +1,78 @@
 # Some tricky-sticky bits about the language that need extra care:
 
 ## Name mangling:
-Since the plan here is to implement an ffi boundary for interfacing, I think name-mangling is probably wise.
-- a c_prefixed identifier can be treated as "no-mangle" <=> c ffi.
+- Name mangling is planned and (soon) to be implemented.
+- c_prefixed functions will not be mangled
+- Stdlib and OS-primitive values will be mangled to avoid problems with "."-prefixed identifiers.
+- It will be advised to avoid c_. functions; I'm not sure yet whether I'll mangle those.
+- Expect to see a name_mangling.hpp/cpp with mapping tables and utility functions.
+- A mangling scheme has not been fully decided; my best-guess placeholder can be found in ast_llvm.cpp
 
-- All Eh functions called from c will have type signature: void* func(usize, void**)
-- Similarly, all C functions called from eh -must- have type signature: void* func(usize, void**)
---> This will make -everything- easier, even if it necessitates some wrapping/shims to link with libc (to fill in libEh.)
+## Twit(...) inline assembly:
+- This is planed, and is still TODO.
+- I need to look up how to emit llvm IR for inline asm and change the AST nodes accordingly
+- At the moment their data shape is not conducive to actual codegen.
 
---- 
+## Pointer-promotion/Implicit Pointer arithmetic/Word-Addressing emulation:
+- This is still to-be-reasoned out.
+- Some of this may not be able to be fully accurate on byte-addressable hardware without significant rewrite.
+  -(i.e. a completely modelled, abstract machine addressing scheme that only operates in indices/offsets)
 
-## Arguments and pseudofunctions:
-- .Nargs() is a "stdlib" function that returns the number of arguments passed to a function
-- .Arg(n) returns the nth (from 0) argument passed to the function
+- I hesitate to adopt Eh's (and B's) memory-cell model with word-only addressing in full:
+  - It will result in -much- slower code 
+  - every memory operation require a pointer value load + a full set of routines to compute the byte offset properly
+  - Significant index/tracking overhead will need to be added to the compiler (eww).
 
-It is assumed per the semantics and specification that all calls made by the programmer to
-.Arg(n) are sufficiently checked such that it's not accessing out of bounds
-  -- instead of returning null, I think this should be treated as a "program is incorrect" sort of deal
-     and should result in a segmentation fault (i.e. don't handle this in the language).
+  - I don't actually know whether autovar pointers could be re-assigned to other addresses
+    (but that seems like a bad thing to allow).
 
-I think the most reasonable way to approach this problem/archaic crustiness is to treat both
-.Arg(n) and .Nargs() as pseudo-functions.
+### The current plan:
+- Separate stack arrays from arbitrary "pointers" and do implicit pointer promotion
+  for certain operations (e.g. assign an address/pointer to an autovar).
 
-Since all functions -technically- have a varying number of arguments passed, even when not explicitly
-denoted with func(?) definitions, the easiest solution here is to inject two hidden parameters:
-- count: the number of arguments supplied to this function.
-- args: a pointer to the start of the stack frame
-  - I'm not sure whether this should be + 2 words (since count and args are being injected) to the pointer
-  - or: that the .Arg(n) should result in a load + 2 kind of operation.
-  Easiest I think is probably to supply the args pointer as pre-incremented.
+- Promoted pointers remain interpreted as "pointers" until re-assigned a scalar.
 
-When these pseudo args are encountered in the grammar parsing, do an explicit check for them.
-If it's a call to .Nargs(), replace it with an ASTNumber with the value "count"
-If it's a call to .Arg(n), replace it with... however I'm handling a dereference in the AST.
-  n is counted from zero--it should also add + 2 (* size of word), 
-  so a total offset of n + 2
+- This will incur some overhead to check for pointer promotions during branching:
+  - Any branch with a pointer-promotion is assumed to imply that the autovar is intended to be used as a pointer.
 
-Base pointer is the "args" parameter.
+- Binop exprs such as ptr / scalar are ambiguous (but not illegal), so they're treated as words.
+- Binop exprs such as ptr + scalar or ptr - scalar are assumed to be pointer-arithmetic
 
-In LLVM this is a builder call to:  
-  addr = builder.CreateGEP(type(i32/64), base_pointer, offset) // Get element pointer
-then: 
-value = builder.CreateLoad(type(i32/64), addr)
+- Binop exprs such as ptr op ptr just perform scalar arithmetic:
+  ptr +/- ptr will arrive at a well-formed byte address.
+  ptr op ptr (op is not +/-) is legal, but not recommended
+  
+- ** This is not expected to fully solve the addressing emulation problem ** 
+- ** Instead, it should be considered a best-effort emulation that avoids compromising on speed **
+
+- Tests are planned; once the compiler is live, I'll have a better idea of what to do.
+
+
+## FFI:
+- This is planned and requires documentation.
+- c_prefixed names won't get mangled, so they will be callable from C.
+- Any C code that calls Eh functions needs to respect the stack-based calling conventions of Eh.
+- All functions have type signature: (uintptr_t, uintptr_t*) -> uintptr_t
+
+- If instead the desire is to call C code from Eh, entry bindings are required.
+- Wrap the C code in an entry function with the signature from above.
 
 ## Manifests
-This is, most likely, handled best by a preprocessor.
-But, since Eh only has two datatypes this -could- theoretically be treated like an arbitrary global variable.
-It would break the semantics of a macro #define, so this is undesirable for people weird enough to use
-this language enough to abuse manifests.
+- This is planned to be tackled after the compiler is able to compile simple programs.
 
-The proper solution is to look into preprocessing.
+- I require to spend more time with flex/bison to learn how to hijack the token stream
+  - I believe it's possible on a %Manifest to bring in the file; I'm not 100% sure
+  - Substitution manifests are more complicated; I do not yet have a solution planned.
 
-- Or, should it be feasible -> include a nonterminal for manifests just below the start symbol:
-  (eg. at <module>) 
-
-  - It shouldn't be ambiguous to add the manifest grammar production, so it's worth a shot
-  to try and handle it with an additional symbol table (of type string, token vector) in the parser.
-  - Look into flex reference material about yy_push_buffer_state() (and yy_scan_string("literal string tokens")/bytes();
-
-## Imports
-Eh uses extern semantics for linking, and % for importing object code into the file.
-I'm not quite sure how to handle this sensibly yet.
-- One approach is to collect the filenames into a vector and just run the compiler over them
-  as though they were passed in via cli
-
-- Another approach is to bring all files into memory and text-replace all import statements with the program source code
-  - To my knowledge, this is what gcc does? It might actually just modify the token stream--I'm not quite sure.
-  - It also spits out #line linenum line-directives which can be fed into bison.
-  - see: https://gcc.gnu.org/onlinedocs/cpp/Line-Control.html
-  - and: https://stackoverflow.com/questions/70599346/how-does-gcc-clang-buffer-preprocessed-code
-  - also: above, the flex scanner can be hijacked and arbitrary strings/bytes can be pushed onto the stack;
-    - this might be the easiest way to implement importing.
-
-- Or, use a temporary intermediate file and rewrite into it before re-parsing as program code.
-  - This might be best as an exposed option, eg -E src_file -o out_file.i
-  or -save-temps tack args a la gcc.
-  
-
-## Types (This is less so much a "sticky" bit and more of a "remember to do this" bit):
-- There's only two types: string and word. Words can be pointers, it doesn't matter.
-  - For strings, when returned, I -believe- the semantics are to instead return a pointer to the string.
-  - There's a lot of responsibility put on the programmer to write a correct program -- if they return a string that lives
-    on the function call stack, they'll get UB as god intended.
-
-  - Literals should be emplaced in the data section--somehow, look up how to do that.
-  - The Symbol Table should probably differentiate between whether the return type is a 
-    string or not and respond accordingly.
-  - However, it may not be that complicated--and possibly something which was expected of the programmer anyway
-  - TODO: Research this; there are some code fragments in the Thoth manual.
-
-
-## Strings:
-\ is used for comments, but only when not enclosed in " " (I believe)
-  Escaping is done with * as an escape delimiter, so * will appear as **
-  and *n *t, etc.
-
-- When parsing strings for ASTStringConst, these will need to be manually re-parsed to replace
-  all instances of *ch with their modern \ch equivalent.
-- Instances of ** can be replaced with just *
-- Instances of \ should be replaced with \\
-- String replacements are done front to back, so this should be expected to behave properly
-  - If it does not, I've done something silly or the above assumption does not hold.
-
-- This information will need to appear in the language documentation (if and when it gets written)
-  - At the very least, a note should be made on the readme about this.
-  - Since I'm planning on linking with libc to cover most of the stlib of eh,
-    any and all C-strings will need to be written as Eh-Strings in Eh programs
-    and this compiler will handle the character swap.
+- If a single pass with flex/bison is not possible, then a full 
+  single-pass preprocessor will be implemented.
 
 ## Stdlib:
-More research is required here before major work is done to make this a reality
-- I believe it should be sufficient in most cases to drop-in replacements for most of
-  the stdlib functions whose interfaces are identical to ones offered by libc.
-  -eg printf, putchar, getchar, exit, etc.
-  -Since strings are ASCII only, they're interally represented as a byte vector.
-  -Most things should work out of the box?
+- Some material for this has been located (to be added to references ASAP).
+- A small subset of this will be reconstructed in Eh, as they can be typeset
+- Additional functions which can be done in Eh easily will be.
+- More complicated stdlib functions (malloc, io, Get-Vec style heap allocations) will be done through libc.
+- This will hopefully grow as more information is located.
 
-
-- Functions with less overlap (e.g. dynamic memory allocation) are -similar- to libc such
-  that the internal implementation can most likely just make a call to the libc equivalent
-  with some clever implementation tricks in Eh.
-
-* This section should be updated with more information before committing to implementing
-  the eh stdlib.
-
-- A tack-arg to forego linking with the eh-stdlib, and libc (where available) should be exposed
-  by the CompilerContext
-
+- Enable/Disable for supported targets (user-space) will be done through signal handling
+  - It will be implemented with libc.

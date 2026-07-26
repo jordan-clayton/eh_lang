@@ -78,127 +78,26 @@ public:
 // GLOBAL:
 // --> Top level "eh-program" nodes.
 // Function prototypes/defns.
-//
-//
-// FUNCTION DEFINITIONS:
-// NOTE: this needs to insert (at most) two hidden parameters (see below and in
-// notes) arg1: the the number of arguments passed to this function
-//
-// arg2: the
-// address of the first argument passed by the caller to this function.
-// (in a nutshell, some sort of notion of argc/argv)
-//
-// arg1 and arg2 should have special reserved names that are illegal
-// Or: that are at least 32 characters in length (illegal in eh).
-//
-// This needs to use a stack allocation (alloca):
-// see: https://llvm.org/docs/tutorial/MyFirstLanguageFrontend/LangImpl07.html
-// and see:
-// https://stackoverflow.com/questions/76686244/in-c-llvm-builder-api-how-can-i-get-the-address-of-a-stack-allocated-variable
-// - Promote allocas to registers where possible (most of this language is SSA
-// friendly)
-// - .Arg(n) can then be macro-substituted into an ASTWordDeref(arg2, n)
-//
-// -Builder.CreateAlloca(...) returns the memory address an argument in an
-// llvm::AllocaInst* pointer
-//  - This can and should be cached somewhere so that
-//  after Builder.CreateStore(arg2, Alloca) is called,
-//  can store the memory address.
-//
-//  - I'm not 100% sure what to do/how to handle a parameter missmatch
-//    - At the very least, every function definition -has- to have at least two
-//    hidden arguments
-//    - I believe it's completely fine to just Alloca to create a "stack frame",
-//    as the language
-//      originally specifies anyway (it's a stack-based machine and not register
-//      based).
-//    -> something like:
-//        - llvm.stacksave (look into this; there's an intrinsic and probably a
-//        builder.)
-//        - alloca calls (save first alloca so its pointer can be put into arg2)
-//        - llvm.stackrestore (look into this; ibid)
-//        - This effectively models the call stack.
-//
-//
 
-// Further notes:
-// - need to double-check the semantics of returns and functions
-// - I -believe- they all just return a word, even if they're "void" functions
-// - For strings, the word should be a pointer to wherever the string lives
-// (stack/data sectn/heap)
-//
-// - For words, the word is treated as an integer.
-// - When performing codegen, assume the function does not return
-//    - (use a flag to track whether it does or not)
-//    - If it doesn't, then return "undefined"
+// FUNCTION DEFINITIONS:
 class ASTFnDefn : public ASTStatement {
   std::string m_name;
   std::vector<std::string> m_args;
   std::unique_ptr<ASTStatement> m_block;
 
-  // Same comment as above - these two AST nodes need to agree on the ffi
-  // mechanisms.
-  // At codegen time, inject the first two arguments as: arg1 ->
-  // m_args.len();  ** call this .Nargs() arg2 -> the llvm::Argument* of the
-  // first of m_args. ** call this .Arg
-  //
-  // NOTE TWICE: at the moment the idea for libc linking is to enforce an
-  //             external syntactical convention e.g. c_printf c_malloc, etc.
-  //             or: ffi_printf ffi_malloc, etc.
-  //             ->further noodling is required -- (i.e. expect to have to
-  //             change).
-  //             -> I think since all ffi is easiest to do through libc,
-  //                a c_prefix is easiest.
-  //
-  //
-  //             ** I think at this time that's the easiest way to recognize and
-  //             deal with foreign functions.
-  //             ** On a foreign function -> don't inject .Nargs and .Arg()
-  //
-  // NOTE THRICE: Mangle .Arg(n) during lexing to be .Arg[n] (or just return an
-  //              ASTWordDeref)
-  //
-  // NOTE QUATORCE: c_prefixed functions -written- in Eh are called with
-  // C's calling conventions (except the variadic argument thing),
-  // can be linked with C -> which means this can then do ffi with
-  // other languages (albeit it'll be very difficult).
-  //
-  //
-  // I think it suffices to just mention: when exposing eh code to be called in
-  // c, - you must respect c's calling conventions and send the exact number of
-  // args -
-  bool m_ffi = false;
-
 public:
   ASTFnDefn(const std::string &name, std::vector<std::string> args,
             std::unique_ptr<ASTStatement> block)
       : ASTStatement{ASTType::ASTFnDefn}, m_name{name}, m_args{std::move(args)},
-        m_block{std::move(block)} {
-
-    if (m_name.size() < FFI_PREFIX_LEN) {
-      return;
-    }
-    // NOTE: if moving to C++ 20, this can call std::starts_with()
-    // (But this is probably how starts_with() is implemented in the stdlib
-    // anyway,
-    //   so this is fine--at most it's going to be a single 4-byte comparison)
-    m_ffi = m_name.rfind(FFI_PREFIX, 0) == 0;
-  }
+        m_block{std::move(block)} {}
 
   explicit ASTFnDefn(const std::string &&name, std::vector<std::string> args,
                      std::unique_ptr<ASTStatement> block)
       : ASTStatement{ASTType::ASTFnDefn}, m_name{std::move(name)},
-        m_args{std::move(args)}, m_block{std::move(block)} {
-
-    if (m_name.size() < FFI_PREFIX_LEN) {
-      return;
-    }
-    m_ffi = m_name.rfind(FFI_PREFIX, 0) == 0;
-  }
+        m_args{std::move(args)}, m_block{std::move(block)} {}
 
   LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   auto name() const & -> const std::string & { return m_name; }
-  auto is_ffi() const & -> const bool & { return m_ffi; }
   virtual void print_node(size_t depth) override;
 };
 
@@ -431,6 +330,7 @@ public:
       : ASTExpr{ASTType::ASTStringDeref}, m_lhs{std::move(lhs)},
         m_rhs{std::move(rhs)} {}
   LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
+  LLVMValue *address(LlvmCodegenCtx &llc_ctx);
   virtual void print_node(size_t depth) override;
 };
 
@@ -576,22 +476,12 @@ public:
 
 // STATEMENTS (var declarations, control flow, etc).
 
-// NOTE: the semantics of Auto/Extern is such that they are expected to exist
-// at the top of a function declaration, and -only- there.
-// This is -technically- out of pure limitation, and no longer a genuine
-// problem that the language semantics need to solve.
-//   - TODO: figure out whether this -should- be enforced to be as faithful as
-//     possible, or whether to adopt -some- modern sensibilities
-//   - If it is decided to expose a toggle for historical/modern,
-//     string escapes and comments should also be brought up to match C.
-//
-//   - This can be enforced in parsing.
-//
-//   - FURTHER NOTE: The type information:
-//     Array/Scalar/String should be tracked during parsing.
-//     --> arrays index and dereference by word.
-//     --> strings index and dereference by byte.
-//     --> this presents a problem -only- for arrays.
+// NOTE: this does not purely enforce that all declarations must
+// happen at the top level of a function.
+// (it'd be a pain to emulate historical object code incorrectness.)
+
+// The only invariant that must hold is that an autovar is declared
+// before it's used.
 class ASTAuto : public ASTStatement {
   // These can be ASTScalarVariable, ASTArray, ASTString.
   std::vector<std::unique_ptr<ASTStatement>> m_names;
@@ -607,30 +497,7 @@ public:
   virtual void print_node(size_t depth) override;
 };
 
-// The semantics of this in this implementation are going to be a little
-// murky. Extern was for externalizing global-scope identifiers in a single
-// program. I assume the manifests/include macros were how code could
-// be repurposed instead of the whole modern "relocatable, linkable code"
-// thing.
-//
-// Since this implementation is using cc to link,
-// the plan is to instead extend this to allow linking code together.
-//
-// Any global identifier visible within the module has to exist before
-// an extern can refer to it per the original specification.
-//
-// Anything which does not exist within the global scope local to the
-// program being compiled can, most likely, be assumed to be a function
-// --and will be compiled as such.
-//
-// Any extern used before its declaration will therefore result in a linking
-// error.
 class ASTExtern : public ASTStatement {
-  // NOTE: I'm not sure if this should/needs to be ASTExternVar (statement)?
-  // It's a symbol-table lookup anyway, for the most part,
-  // but it diverges slightly from the general expectation.
-  //  -- If it becomes a headache to have to think about,
-  //     just make ASTVariableExpr.
   std::vector<std::string> m_names;
 
 public:

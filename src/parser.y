@@ -55,11 +55,16 @@
   
 }
 
-/* NOTE: I think it -should- be possible to handle the manifests (macros)
+ /* NOTE: I think it -should- be possible to handle the manifests (macros)
    as part of the grammar parsing--as far as I know, it's possible to
    use flex states and hijack the token stream during parsing.
    More on this in implementation_notes.txt
-*/
+ */
+
+ /* TODO: enforce lvalue assignment invariant during parsing.
+    -> lhs has to be ASTVariableExpr or ASTWordDeref (or ASTStringDeref on =)
+ */
+
 
 
   /* NONTERMINALS */
@@ -1277,7 +1282,13 @@ value : LMOE value RMOE {
            ASTWordDeref, ASTStringDeref, IDENTIFIER are lvalues.
         */
         /* This has to return ASTFnCall 
-           The constructor will check for name mangling for c_functions.
+           --> name-mangling/demangling should be handled in lexing.
+           --> This -does- need to capture .Nargs -> __EhNargs
+               and .Arg(n) -> __EhArg(n);
+
+           --> These get switched to ASTVariableExpr and ASTWordDeref respectively.
+
+           TODO: handle the __EhNargs and __EhArg(n) swap.
         */
         std::cout << "Parsed a fncall!" << std::endl;
         std::unique_ptr<ASTExpr> id = std::move($1);
@@ -1292,6 +1303,7 @@ value : LMOE value RMOE {
               YYABORT;
              }
         } 
+         /* Handle the stdllib Nargs and Arg here after validating lvalues. */
         auto fn_call = ASTFnCall(std::move(id), std::move($3));
         $$ = std::make_unique<ASTFnCall>(std::move(fn_call));
       }

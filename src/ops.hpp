@@ -1,9 +1,11 @@
 #pragma once
 #include <string_view>
-enum class Binop {
-  // These should have the same names as the
-  // tokens (Uppercase) in the grammar, in (r)value productions.
-  Assign,
+
+// It might be better to use explicit ASTAssign/ASTAugmentedAssign
+// For now, it's fine, but the type-based dispatch would result
+// in less code to manage.
+// -> though this is -probably- going to make for faster code.
+enum class BinopCategory { um clas // These s // t   Assign,
   PlusEq,
   MinusEq,
   TimesEq,
@@ -100,11 +102,30 @@ constexpr std::string_view to_string(Binop b) {
   }
 }
 
-enum class Unop {
+constexpr BinopCategory binop_category(Binop b) {
+  switch (b) {
+  case Binop::Assign:
+    return BinopCategory::Assign;
+  case Binop::PlusEq: 
+  case Binop::MinusEq:
+  case Binop::TimesEq:
+  case Binop::DivEq:
+  case Binop::ModEq:
+  case Binop::RshiftEq:
+  case Binop::LshiftEq:
+  case Binop::AndEq:
+  case Binop::XorEq:
+  case Binop::OrEq:
+    return BinopCategory::AugAssign;
+  default:
+    return BinopCategory::Expr;
+  }
+}
+
+    m class Unop {
   Addr,
-  Deref,
-  Neg,
-  // Bang operator !, logical not.
+ 
+
   Lnot,
   // ~ Bit complement, one's complement.
   Bitnot,
