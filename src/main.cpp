@@ -184,7 +184,9 @@ void process_file(CompilerContext const &ctx, const fs::path &file) {
   // There -shouldn't- be any infinite recursion, but I've yet to
   // test that claim, so there could be bugs.
   // TODO: remove this later -- for now, debugging is handy.
-  program->print_node(0);
+  // --- ** uncomment this when needing to compare asts.
+  // program->print_node(0);
+  // ---
   // Construct an llvm Ir driver and give it the ast.
   // At this point the ast gets consumed
   // --> i.e. if the original AST (not llvm's ast) is required,
