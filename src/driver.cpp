@@ -180,3 +180,22 @@ bool LlvmOptimizerDriver::optimize() {
   m_optimized = !verifyModule(m_ir.mod(), &errs());
   return m_optimized;
 }
+
+// TODO: these should all assert m_ready
+// --> it's an error to call finalize before m_ready is set--i.e. malformed
+// construction.
+// --> m_ready gets set when the Object constructor is called with ir and a
+// path.
+bool BinExporter::finalize() {
+  assert(false && "TODO: implement binary export.");
+}
+bool TreeDumper::finalize() { assert(false && "TODO: implement tree export."); }
+bool AsmExporter::finalize() { assert(false && "TODO: implement asm export."); }
+bool LlExporter::finalize() {
+  assert(false && "TODO: implement llvm ll export.");
+}
+
+bool LlvmFinalizer::finalize() {
+  auto finalizer = [](auto &f) { return f.finalize(); };
+  return std::visit(finalizer, m_finalizer);
+}

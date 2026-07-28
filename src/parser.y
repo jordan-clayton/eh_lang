@@ -389,11 +389,12 @@ list_element : numeric { $$ = std::move($1); }
              ;
 
 function : identifier LMOE param_list RMOE statement {
-           /* If the param_list is a single vector with "?",
+           /* If the param_list is empty, or is a single-element vector with "?",
               just ignore it.
+              If it's of size > 1 or == 1 and that 1 argument is not "?", move the params list.
            */
            std::vector<std::string> args{};
-           if ($3.empty() || ($3.size() == 1 && $3[0] == "?")) args = std::move($3);
+           if ($3.size() > 1 || ($3.size() == 1 && $3[0] != "?")) args = std::move($3);
            auto fn_def = ASTFnDefn(std::move($1), args, std::move($5));
            $$ = std::make_unique<ASTFnDefn>(std::move(fn_def));
         }
@@ -417,8 +418,8 @@ param_list : {  /* Null -> this returns an empty vector (bison constructed). */
 formal_param_list : identifier {
                     $$.push_back(std::move($1));
                   }
-                  | formal_param_list identifier {
-                    $1.push_back(std::move($2));
+                  | formal_param_list COMMA identifier {
+                    $1.push_back(std::move($3));
                     $$ = std::move($1);
                   }
                   ;

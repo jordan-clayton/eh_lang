@@ -1,5 +1,7 @@
 BUILD=build
 SRC=src
+STDLIB=stdlib
+TMP=stdlib/tmp
 EXAMPLES=examples
 # NOTE: remove -Wfatalerrors once compilation errors are stamped out
 CFLAGS=-Wall -Wextra -Wfatal-errors -Wpedantic
@@ -18,9 +20,10 @@ all: ehlang stdlib
 
 .PHONY: install
 install: all
-	install -m 557 $(BUILD)/ehlang $(BINDIR)/ehlang
+	install -m 755 $(BUILD)/ehlang $(BINDIR)/ehlang
 	# TODO: Figure out how the stdlib is going to work -> windows dlls? etc.
-	# install $(BUILD)/libeh.a $(LIBDIR)/libeh.a
+	# This is -very much not portable-
+	install $(STDLIB)/libeh.a $(LIBDIR)/libeh.a
 
 # TODO: Preprocessor stuff -> Eh supports manifests and includes
 # The files exist but won't be implemented until the rest of the language is
@@ -56,35 +59,49 @@ parser: $(SRC)/parser.cpp $(SRC)/lexer.cpp
 #       when the actual parser is up and running.
 .PHONY: ehlang
 ehlang: parser $(SRC)/main.cpp $(BUILD) # pp_parser.cpp pp_lexer.cpp
-	$(CXX) $(SRC)/*.cpp $(LLVM) $(CFLAGS) $(CXXFLAGS) $(LD_FLAGS) -o $(BUILD)/$@  
+	$(CXX) $(SRC)/*.cpp $(LLVM) $(CFLAGS) $(CXXFLAGS) $(LDFLAGS) -o $(BUILD)/$@  
 
-# The plan here is to compile the eh stdlib using the eh compiler
-# This may change, and may instead link with libc.
-stdlib: ehlang
-	echo "IMPLEMENT THE STDLIB"
+# NOTE: the paths here are rather fragile.
+# --This will need care if things end up changing.
+# --For now, the idea is to use both ehlang and cc to compile
+#   the stdlib.
+#
+# -- ar isn't really all that portable
+# -- look into this later once it's relevant.
+stdlib: ehlang $(TMP)
+	cd  $(TMP) && \
+	../../$(BUILD)/ehlang -c ../../$(STDLIB)/*.eh && \
+	$(CC) -c ../../$(STDLIB)/*.c
+	cd $(TMP) && ar rcs ../libeh.a *.o
 
 # EXAMPLES
+# These all call IO stuff, 
+# so they'll require to link with STDLIB/libeh.a
 .PHONY: hello
-hello: ehlang
-	$(BUILD)/ehlang -o hello	$(EXAMPLES)/hello.eh
+hello: ehlang stdlib
+	$(BUILD)/ehlang -o hello	$(EXAMPLES)/hello.eh $(STDLIB)/libeh.a
 
 .PHONY: matrix
 matrix: ehlang
-	$(BUILD)/ehlang -o matrix $(EXAMPLES)/matrix.eh
+	$(BUILD)/ehlang -o matrix $(EXAMPLES)/matrix.eh $(STDLIB)/libeh.a
 
 .PHONY: select 
 select: ehlang
-	$(BUILD)/ehlang -o select $(EXAMPLES)/select.eh
+	$(BUILD)/ehlang -o select $(EXAMPLES)/select.eh $(STDLIB)/libeh.a
 
-.PHONY: 
+.PHONY: run_hello
 run_hello: hello 
-	./hello
+	$(BUILD)/hello
 
+.PHONY: $(BUILD)
 $(BUILD):
 	mkdir -pv $(BUILD)
-	# mkdir build/libeh/
+
+.PHONY: $(TMP)
+$(TMP):
+	mkdir -pv $(TMP)
 
 .PHONY: clean
 clean:
-	rm -rf *.o *.a *.out $(SRC)/parser.cpp $(SRC)/parser.hpp $(SRC)/lexer.cpp $(SRC)/parser.output $(BUILD)
+	rm -rf *.o *.a *.out $(SRC)/parser.cpp $(SRC)/parser.hpp $(SRC)/lexer.cpp $(SRC)/parser.output $(BUILD) $(TMP)
 

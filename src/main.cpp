@@ -59,6 +59,13 @@ int main(int argc, char **argv) {
   // ** this is expected to change and take in the CompilerContext to pull
   // machine target information (once implemented).
   llvm_init::initialize_llvm();
+
+  // TODO: remove this additional synchronization.
+  // --> use the LlvmResult class and Finalizer classes
+  //     to propagate the file path.
+  //
+  // --> the loop below is a little fragile.
+  //
   // Set up the extension based on the compiler context.
   // Assume we're emitting binary, only change if we don't.
   auto ext = "o";
@@ -126,10 +133,11 @@ void print_help() {
   assert(false && "TODO: implement print-help message");
 }
 
-// TODO: this should probably return an error code/result.
-// TODO: This needs to use the Driver classes ->
-// It's undecided whether the entire compiler state will be encapsulated
-// yet, but this driver code could live in driver.hpp.
+// TODO: make this function return LlvmResult
+// -> I'm not -quite- sold on refactoring all of the drivers
+//    to return result classes yet.
+//
+// TODO: bury this driver code in another class file.
 void process_file(CompilerContext const &ctx, const fs::path &file) {
   // Create the temporary file stub (it still has .eh)
   // This will get replaced depending on what exactly we're doing with it.
@@ -201,6 +209,8 @@ void process_file(CompilerContext const &ctx, const fs::path &file) {
   // --> It's assumed to be no longer needed after IR.
   auto ir_driver = LlvmIrDriver(file.string(), std::move(program));
   res = ir_driver.generate_ir();
+
+  // -> these should return the LlvmResult (holding error).
   if (!res) {
     std::cerr << "Malformed Ir." << std::endl;
     TODO("Implement llvm error stuff.");
@@ -225,32 +235,30 @@ void process_file(CompilerContext const &ctx, const fs::path &file) {
   // Consume the opt_driver and pull out the optimized ir and put it back.
   llvm_ir = std::move(opt_driver).extract_ir();
 
-  // This is most likely going to be the easiest
-  // with a "LlvmFinalizer" interface and implementation classes.
-  // (TODO)
+  LlvmFinalizer fin = [&]() {
+    if (ctx.dump_ast()) {
+      auto td = TreeDumper(std::move(llvm_ir), std::move(o_file));
+      return LlvmFinalizer(std::move(td));
+    } else if (ctx.emit_llvm()) {
+      auto ll = LlExporter(std::move(llvm_ir), std::move(o_file));
+      return LlvmFinalizer(std::move(ll));
+    } else if (ctx.emit_asm()) {
+      auto am = AsmExporter(std::move(llvm_ir), std::move(o_file));
+      return LlvmFinalizer(std::move(am));
+    } else {
+      auto bm = BinExporter(std::move(llvm_ir), std::move(o_file));
+      return LlvmFinalizer(std::move(bm));
+    }
+  }();
 
-  if (ctx.dump_ast()) {
-    // NOTE TO SELF: Look into how GCC/LLVM do this.
-    // --> it's probably possible to just construct an LLVM legacy::Pass to emit
-    // the ast.
-    TODO("Implement dumping ast");
-  } else if (ctx.emit_llvm()) {
-    // -> not using bytecode unless explicitly passed in
-    //    see above comments in main.
-    o_file.replace_extension("ll");
+  res = fin.finalize();
 
-    TODO("Implement dumping llvm")
-  } else if (ctx.emit_asm()) {
-    // I believe .s is what most assemblers expect.
-    o_file.replace_extension("s");
-    TODO("Implement dumping asm")
-  } else {
-    // Replace the file extension to ".o"
-    o_file.replace_extension("o");
-
-    // Otherwise, emit binary.
-    TODO("Implement emitting the object binary.");
+  if (!res) {
+    std::cerr << "Error in finalization pipeline." << std::endl;
+    TODO("Implement proper error handling.");
   }
+
+  TODO("Finish Finalizer-To-Result pipeline.");
 }
 
 void collect_translation_units(const std::vector<fs::path> &o_files) {

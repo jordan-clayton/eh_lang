@@ -1,3 +1,4 @@
+#pragma once
 #include "ast.hpp"
 #include "compiler_context.hpp"
 // Note: this brings in a lot of llvm stuff :<
@@ -19,13 +20,53 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
-#pragma once
+#include <variant>
 
 namespace fs = std::filesystem;
 // Forward-declare the generated bison/flex classes to avoid circular imports.
 namespace yy {
 class Parser;
 } // namespace yy
+
+// I don't know where to put this yet.
+// --> it could be factored into a templated result monad
+//
+// TODO: write a public method on the finalizer
+// to consume it and put the outfile path -in-
+// the LlvmSuccess cls.
+//
+// --> if it's not as crusty as I think it'll be,
+//     consider doing the same consume-to-result
+//     on the other driver classes.
+//
+// --> if bringing this monad to the other driver classes,
+//     make generic during cleanup.
+//
+class LlvmSuccess {};
+// Similarly this should hold an error code.
+class LlvmError {};
+
+// Truly, the "We have Rust at home" of classes.
+class LlvmResult {
+  std::variant<LlvmSuccess, LlvmError> m_result;
+
+public:
+  // NOTE: this -will- throw if it's LlvmError.
+  // --> std::get_if returns ptr or null, but
+  //     is_ok/is_err take care of the machinery.
+  //
+  // --> consider this to be more like "unwrap/expect".
+  LlvmSuccess get_success() && {
+    return std::move(std::get<LlvmSuccess>(m_result));
+  }
+  LlvmSuccess get_success() & = delete;
+
+  LlvmError get_error() && { return std::move(std::get<LlvmError>(m_result)); }
+  LlvmError get_error() & = delete;
+
+  bool is_ok() { return std::holds_alternative<LlvmSuccess>(m_result); }
+  bool is_err() { return std::holds_alternative<LlvmError>(m_result); }
+};
 
 // Reference:
 // https://www.gnu.org/software/bison/manual/bison.html#A-Complete-C_002b_002b-Example
@@ -219,4 +260,85 @@ public:
     return std::move(m_ir);
   }
   LlvmIr extract_ir() & = delete;
+};
+
+class BinExporter {
+  bool m_ready = false;
+  LlvmIr m_ir;
+  fs::path m_out_path;
+
+public:
+  BinExporter() = delete;
+  BinExporter(LlvmIr ir, fs::path out_path)
+      : m_ir{std::move(ir)}, m_out_path{std::move(out_path)} {
+    m_out_path.replace_extension("o");
+    m_ready = true;
+  }
+
+  bool finalize();
+};
+
+class TreeDumper {
+  bool m_ready = false;
+  LlvmIr m_ir;
+  fs::path m_out_path;
+
+public:
+  TreeDumper() = delete;
+  TreeDumper(LlvmIr ir, fs::path out_path)
+      : m_ir{std::move(ir)}, m_out_path{std::move(out_path)} {
+    // TODO: check what llvm uses for it's ast-dump.
+    m_out_path.replace_extension("ast");
+    m_ready = true;
+  }
+  bool finalize();
+};
+class LlExporter {
+  bool m_ready = false;
+  LlvmIr m_ir;
+  fs::path m_out_path;
+
+public:
+  LlExporter() = delete;
+  LlExporter(LlvmIr ir, fs::path out_path)
+      : m_ir{std::move(ir)}, m_out_path{std::move(out_path)} {
+    m_out_path.replace_extension("ll");
+    m_ready = true;
+  }
+  bool finalize();
+};
+
+class AsmExporter {
+  bool m_ready = false;
+  LlvmIr m_ir;
+  fs::path m_out_path;
+
+public:
+  AsmExporter() = delete;
+  AsmExporter(LlvmIr ir, fs::path out_path)
+      : m_ir{std::move(ir)}, m_out_path{std::move(out_path)} {
+    m_out_path.replace_extension("s");
+    m_ready = true;
+  }
+
+  bool finalize();
+};
+
+// Sum-type wrapper for Finalizing classes.
+// -> because I am not keen on using another pointer for this.
+// **concepts would be nice, but I believe they're in C++23.
+// It doesn't really matter.
+class LlvmFinalizer {
+  std::variant<BinExporter, TreeDumper, LlExporter, AsmExporter> m_finalizer;
+
+public:
+  LlvmFinalizer(BinExporter b) : m_finalizer{std::move(b)} {}
+  LlvmFinalizer(TreeDumper t) : m_finalizer{std::move(t)} {}
+  LlvmFinalizer(LlExporter l) : m_finalizer{std::move(l)} {}
+  LlvmFinalizer(AsmExporter a) : m_finalizer{std::move(a)} {}
+  bool finalize();
+  // TODO: add these methods on each of the classes in the variant.
+  // Then implement a visitor.
+  LlvmResult extract_result() &&;
+  LlvmResult extract_result() & = delete;
 };

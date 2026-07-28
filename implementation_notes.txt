@@ -76,3 +76,5 @@
 
 - Enable/Disable for supported targets (user-space) will be done through signal handling
   - It will be implemented with libc.
+
+- I'm not sure whether this will be a unity-build, or whether files will get spread apart.
