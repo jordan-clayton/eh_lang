@@ -27,6 +27,8 @@ void collect_translation_units(const std::vector<fs::path> &o_files);
 // into a namespace (or the compiler context).
 fs::path temp_directory;
 
+// TODO: look into factoring this out into a class/namespace
+// --> it's getting a little unwieldy to read what's going on.
 int main(int argc, char **argv) {
   // This will automatically parse the arguments passed into the compiler.
   auto c_ctx = CompilerContext(argc, argv);
@@ -54,7 +56,9 @@ int main(int argc, char **argv) {
   // system's temporary folder.
   temp_directory = fs::temp_directory_path();
 
-  initialize_llvm();
+  // ** this is expected to change and take in the CompilerContext to pull
+  // machine target information (once implemented).
+  llvm_init::initialize_llvm();
   // Set up the extension based on the compiler context.
   // Assume we're emitting binary, only change if we don't.
   auto ext = "o";
@@ -66,7 +70,10 @@ int main(int argc, char **argv) {
     // implemented, then it should use the same extension.
     ext = "ast";
   } else if (c_ctx.emit_llvm()) {
-    ext = "bc";
+    // ** llvm's bytecode can be emitted with -c -emit-llvm
+    // Add this to the compiler context and handle here.
+    // --ll is the plaintext assembly to read for debugging.
+    ext = "ll";
   } else if (c_ctx.emit_asm()) {
     ext = "s";
   }
@@ -199,17 +206,38 @@ void process_file(CompilerContext const &ctx, const fs::path &file) {
     TODO("Implement llvm error stuff.");
   }
 
-  TODO("Handle llvm optimization.");
+  // Strip out the llvm ir.
+  // --> ir_driver is dead after this point.
+  // --> don't attempt to call any of its methods
+  // (it's job is done anyway).
+  auto llvm_ir = std::move(ir_driver).extract_ir();
 
-  // Check the error state and jump to bail if there's a problem.
-  // At the moment, lol, there is no error reporting
-  // This is TODO, but not absolutely necssary to implement just yet.
+  // Move onto the optimization stage.
+  auto opt_driver = LlvmOptimizerDriver(std::move(llvm_ir), ctx);
+
+  res = opt_driver.optimize();
+
+  if (!res) {
+    std::cerr << "Optimization resulted in malformed IR" << std::endl;
+    TODO("Implement proper error handling.");
+  }
+
+  // Consume the opt_driver and pull out the optimized ir and put it back.
+  llvm_ir = std::move(opt_driver).extract_ir();
+
+  // This is most likely going to be the easiest
+  // with a "LlvmFinalizer" interface and implementation classes.
+  // (TODO)
+
   if (ctx.dump_ast()) {
     // NOTE TO SELF: Look into how GCC/LLVM do this.
+    // --> it's probably possible to just construct an LLVM legacy::Pass to emit
+    // the ast.
     TODO("Implement dumping ast");
   } else if (ctx.emit_llvm()) {
-    // LLVM uses .bc for bytecode.
-    o_file.replace_extension("bc");
+    // -> not using bytecode unless explicitly passed in
+    //    see above comments in main.
+    o_file.replace_extension("ll");
 
     TODO("Implement dumping llvm")
   } else if (ctx.emit_asm()) {

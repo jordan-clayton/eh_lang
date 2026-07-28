@@ -5,4 +5,23 @@
 //
 // Perhaps this can be a "common" or similar to hold additional functions which
 // do not require forward type declarations.
+
+// Forward decl.
+namespace llvm {
+class Triple;
+class Target;
+} // namespace llvm
+
+namespace llvm_init {
+// TODO: whence it is the case that machine targets can be added to
+// the CompilerContext,
+// let the initialize_llvm() function take the context in to extract the
+// machine target.
+
+// There will be an internal namepsace data member that holds the target
+// machine triple.
+// Grab it with get_target_triple.
 void initialize_llvm();
+const llvm::Triple &get_target_triple();
+const llvm::Target &get_target();
+} // namespace llvm_init

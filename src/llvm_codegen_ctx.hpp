@@ -1,5 +1,11 @@
 #pragma once
-
+// This is used to get the machine target triple to set the
+// data layout before generating IR.
+// Since all integers and pointers are the same width
+// --and that width is based on the target machine's pointer width,
+// this needs to be specified before emitting IR.
+// (or so I believe to be the case?).
+#include "llvm_output.hpp"
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wpedantic"
 #pragma GCC diagnostic ignored "-Wunused-parameter"
@@ -10,8 +16,13 @@
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Value.h>
+#include <llvm/MC/TargetRegistry.h>
+#include <llvm/Support/TargetSelect.h>
+#include <llvm/Target/TargetMachine.h>
+#include <llvm/Target/TargetOptions.h>
 #pragma GCC diagnostic pop
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 
@@ -30,6 +41,8 @@ using LLVMValue = llvm::Value;
 using LLVMFunction = llvm::Function;
 using LLVMAllocaInst = llvm::AllocaInst;
 using LLVMBasicBlock = llvm::BasicBlock;
+using LLVMTargetMachine = llvm::TargetMachine;
+using LLVMTargetOptions = llvm::TargetOptions;
 
 // Loop context pair-struct for (next, break) statements.
 struct LoopContext {
@@ -108,13 +121,26 @@ enum class ExternIdKind { Local, Foreign };
 class LlvmIr {
 
   std::unique_ptr<LLVMCtx> m_ctx;
-  std::unique_ptr<LLVMMod> m_mod;
+  std::unique_ptr<LLVMMod> m_module;
+  std::unique_ptr<LLVMTargetMachine> m_tm;
 
-  LlvmIr(std::unique_ptr<LLVMCtx> ctx, std::unique_ptr<LLVMMod> mod)
-      : m_ctx{std::move(ctx)}, m_mod{std::move(mod)} {}
+  LlvmIr(std::unique_ptr<LLVMCtx> ctx, std::unique_ptr<LLVMMod> mod,
+         std::unique_ptr<LLVMTargetMachine> tm)
+      : m_ctx{std::move(ctx)}, m_module{std::move(mod)}, m_tm{std::move(tm)} {}
 
 public:
   LlvmIr() = delete;
+  // This may require additional methods to expose the target machine.
+  // Insofar as I know, a TargetMachine needs to accompany a ctx/module
+  // for parallel compilers.
+  auto ctx() & -> LLVMCtx & { return *m_ctx; }
+  auto mod() & -> LLVMMod & { return *m_module; }
+  auto mod_raw() -> LLVMMod * { return m_module.get(); }
+  // I'm not sure whether this is something I'm allowed to -do-
+  // or whether it's helpful
+  // --Most things seem to just take in a raw TargetMachine*
+  auto target_machine() -> LLVMTargetMachine & { return *m_tm; }
+  auto target_machine_raw() -> LLVMTargetMachine * { return m_tm.get(); }
 
   friend class LlvmCodegenCtx;
 };
@@ -133,6 +159,7 @@ class LlvmCodegenCtx {
   std::unique_ptr<LLVMCtx> m_ctx;
   std::unique_ptr<LLVMMod> m_module;
   std::unique_ptr<LLVMBuilder> m_builder;
+  std::unique_ptr<LLVMTargetMachine> m_tm;
 
   // GLOBAL:
   std::unordered_map<std::string, LLVMValue *> m_named_extern{};
@@ -179,10 +206,39 @@ class LlvmCodegenCtx {
   std::vector<SelectContext> m_select_stack{};
 
 public:
+  // TODO: this will eventually need to be refactored to take in the
+  // CompilerContext.
+  // --The target machine has to get set in here.
   LlvmCodegenCtx(const std::string &filename) {
     m_ctx = std::make_unique<LLVMCtx>();
     m_module = std::make_unique<LLVMMod>(filename, *m_ctx);
     m_builder = std::make_unique<LLVMBuilder>(*m_ctx);
+
+    // Set the target triple and data layout.
+    auto &triple = llvm_init::get_target_triple();
+    auto &target = llvm_init::get_target();
+    LLVMTargetOptions opt;
+    // TODO: return to this once it's clear what these mean, lol.
+    // --> these should probably be something stored in the CompilerContext and
+    //     modified by tack-args.
+    auto cpu = "generic";
+    auto features = "";
+    // see above TODO: this should probably be a tack-arg feature to toggle.
+    // std::nullopt sent to createTargetMachine will just use the OS default
+    // (afaik). For now, that's fine.
+    auto rm = std::optional<llvm::Reloc::Model>();
+    auto tm = target.createTargetMachine(triple, cpu, features, opt, rm);
+    // Take ownership of the TargetMachine*
+    m_tm = std::unique_ptr<LLVMTargetMachine>(std::move(tm));
+
+    // Set the module's target triple.
+    m_module->setTargetTriple(triple);
+    // Set the module's data layout.
+    // Since all integers have the same width as the pointer width,
+    // this needs to be known before the IR gets generated.
+    // --and, bonus, this stuff gets pre-set before all the optimization passes
+    // and emission, so it doesn't need to be done again, as far as I know.
+    m_module->setDataLayout(m_tm->createDataLayout());
   }
 
   auto builder() & -> LLVMBuilder & { return *m_builder; }
@@ -388,7 +444,7 @@ public:
   void clear_goto_blocks() { m_named_bbs.clear(); }
 
   LlvmIr extract_ir() && {
-    return LlvmIr(std::move(m_ctx), std::move(m_module));
+    return LlvmIr(std::move(m_ctx), std::move(m_module), std::move(m_tm));
   };
 
   LlvmIr extract_ir() & = delete;

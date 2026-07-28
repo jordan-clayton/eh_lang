@@ -31,8 +31,18 @@
 // - Similarly, review calls to CreateBr (terminators) to make sure that
 //   insertion is happening in a new block.
 //
-// - If that's invariant, then the defensive "hasTerminator()" trick
+// - If that's invariant, then the defensive "getTerminator()" trick
 //   is unnecessary and can just be emitted (to be removed by llvm).
+//
+
+// NOTE: llvm-23 has deprecated getTerminator() returning null pointer.
+// It now hard-asserts hasTerminator() and crashes..
+// Use getTerminatorOrNull() if/when llvm 23 gets released/using llvm 23
+//
+// hasTerminator() is a method in llvm 23 to get a boolean instead of nullptr.
+//
+// ** if using llvm < 23 (e.g. 22), continue using getTerminator()
+//    (and expect to crash on systems using llvm 23).
 
 using namespace llvm;
 using Llctx = LlvmCodegenCtx;
@@ -959,7 +969,7 @@ Value *ASTFnDefn::codegen(Llctx &ctx) {
   m_block->codegen(ctx);
   // Get the location of the cursor to check if it has a return value.
   auto end_block = ctx.builder().GetInsertBlock();
-  if (!end_block->hasTerminator()) {
+  if (!end_block->getTerminator()) {
     // Create an implicit return
     auto ret_val = UndefValue::get(word_type);
     ctx.builder().CreateRet(ret_val);
@@ -2010,10 +2020,11 @@ LLVMExprCodegen ASTNumber::codegen(Llctx &ctx) {
 
 LLVMExprCodegen ASTByte::codegen(Llctx &ctx) {
   // std::cout << "Processing ASTByte" << std::endl;
-  // NOTE: this requires llvm version >= 22.
-  auto type = Type::getByte8Ty(ctx.ctx());
+  // NOTE: this requires llvm version > 22.
+  // -- for now just use getInt8Ty
+  auto type = Type::getInt8Ty(ctx.ctx());
 
-  auto val = ConstantByte::get(type, m_byte, true, false);
+  auto val = ConstantInt::get(type, m_byte, true, false);
 
   // Prep the return struct
   LLVMExprCodegen ret;
@@ -2390,7 +2401,7 @@ Value *ASTIf::codegen(Llctx &ctx) {
     // If the else block doesn't result in a return,
     // create an unconditional branch to the "merge"
     // to continue the function.
-    if (!else_bb->hasTerminator())
+    if (!else_bb->getTerminator())
       ctx.builder().CreateBr(merge);
   }
   // No else block, just create a branch to then/merge
@@ -2407,7 +2418,7 @@ Value *ASTIf::codegen(Llctx &ctx) {
   // --This should actually be an invariant, but keep it here for now
   //   and remove it once it's shown the invariant holds.
   then = ctx.builder().GetInsertBlock();
-  if (!then->hasTerminator())
+  if (!then->getTerminator())
     ctx.builder().CreateBr(merge);
 
   // Set the builder to point to the "merge" block for the rest of the function.
@@ -2461,7 +2472,7 @@ Value *ASTFor::codegen(Llctx &ctx) {
   // Since statements can have arbitrary control flow, we need to
   // keep things up to date and check for another terminator first.
   then = ctx.builder().GetInsertBlock();
-  if (!then->hasTerminator())
+  if (!then->getTerminator())
     ctx.builder().CreateBr(incr);
 
   // Emit the increment step.
@@ -2523,7 +2534,7 @@ Value *ASTWhile::codegen(Llctx &ctx) {
 
   // Emit a branch back to the cond if we don't already have a terminator.
   then = ctx.builder().GetInsertBlock();
-  if (!then->hasTerminator())
+  if (!then->getTerminator())
     ctx.builder().CreateBr(cond);
 
   // Set the builder to point to the merge block for the rest of the parent
@@ -2554,7 +2565,7 @@ Value *ASTRepeat::codegen(Llctx &ctx) {
   // Create uncondional branch back to then
   // In wherever BB we end up, emit a jump back to the top of "then"
   // If we don't already have a terminator, unconditionally jump back to "then"
-  if (!ctx.builder().GetInsertBlock()->hasTerminator())
+  if (!ctx.builder().GetInsertBlock()->getTerminator())
     ctx.builder().CreateBr(then);
 
   // Set the insertion point to the merge block to continue emitting code.
@@ -2701,7 +2712,7 @@ Value *ASTWordCase::codegen(Llctx &ctx) {
   // see ASTStringCase for full comment explanation.
   // This invariant is expected to hold, but until proven,
   // this is guarded against.
-  if (!then->hasTerminator())
+  if (!then->getTerminator())
     ctx.builder().CreateBr(s_ctx.b_merge);
   return nullptr;
 
@@ -2886,7 +2897,7 @@ Value *ASTStringCase::codegen(Llctx &ctx) {
   // case -statements- (not cases) dont have implicit fallthrough.
   // Again, this -should- be invariant, but it may not be.
   // Until that's demonstrated, keep the terminator check.
-  if (!then->hasTerminator())
+  if (!then->getTerminator())
     ctx.builder().CreateBr(s_ctx.b_merge);
 
   if (m_holds_default) {
@@ -2923,7 +2934,7 @@ Value *ASTDefaultCase::codegen(Llctx &ctx) {
   ctx.builder().SetInsertPoint(bb);
   m_block->codegen(ctx);
   // If there's no terminator after codegen, branch always to merge.
-  if (!ctx.builder().GetInsertBlock()->hasTerminator())
+  if (!ctx.builder().GetInsertBlock()->getTerminator())
     ctx.builder().CreateBr(s_ctx.b_merge);
 
   // Create a dead_bb to avoid additional terminator problem.

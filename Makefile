@@ -10,7 +10,8 @@ CXXFLAGS+=-std=c++17
 BINDIR=usr/local/bin
 LIBDIR=usr/local/lib
 # llvm configuration flags.
-LLVM := $(shell llvm-config --cxxflags --ldflags --system-libs --libs all)
+# Currently hard-set to 22; it needs to be >= 17 for opaque pointers
+LLVM := $(shell llvm-config-22 --cxxflags --ldflags --system-libs --libs all)
 
 .PHONY: all
 all: ehlang stdlib

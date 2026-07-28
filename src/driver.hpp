@@ -191,3 +191,32 @@ public:
     return std::move(m_llvm_ctx).extract_ir();
   };
 };
+
+class LlvmOptimizerDriver {
+  LlvmIr m_ir;
+  // For now this is all that's grabbed from the CompilerContext.
+  // -- That may change once the CompilerContext gets more features added.
+  OptLevel m_opt_lvl;
+
+  bool m_optimized;
+
+public:
+  LlvmOptimizerDriver() = delete;
+  LlvmOptimizerDriver(LlvmIr ir, CompilerContext ctx)
+      : m_ir{std::move(ir)}, m_opt_lvl{ctx.optimization_level()} {}
+
+  // Again, not sure if optimizing returns any error codes.
+  // -- this has not yet been fully fleshed out.
+  bool optimize();
+
+  LlvmIr extract_ir() && {
+    // again, this is mainly stub code so that I do not
+    // forget to call the driver to do its job.
+    // Proper error handling is TODO.
+    if (!m_optimized) {
+      assert(false && "Tried to extract ir without optimizing it.");
+    }
+    return std::move(m_ir);
+  }
+  LlvmIr extract_ir() & = delete;
+};

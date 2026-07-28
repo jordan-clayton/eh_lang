@@ -8,6 +8,12 @@
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #pragma GCC diagnostic ignored "-Wshadow"
 #include <llvm/IR/Verifier.h>
+#include <llvm/Passes/PassBuilder.h>
+// If ever it is required to expose machinery for callbacks (logging, etc.)
+// uncomment this and set it up -> it's wiring for things like
+// -print-before-all, etc. (apparently)
+// -it needs to be hooked up with PassInstrumentationCallbacks.
+// #include <llvm/Passes/StandardInstrumentations.h>
 #pragma GCC diagnostic pop
 
 // This is highly unlikely to remain.
@@ -79,5 +85,98 @@ bool LlvmIrDriver::generate_ir() {
   // --These are TODO, along with debug information.
   m_ast->codegen(m_llvm_ctx);
   // verifyModule returns -true- on a malformed module.
-  return !verifyModule(m_llvm_ctx.mod(), &errs());
+  m_generated = !verifyModule(m_llvm_ctx.mod(), &errs());
+  return m_generated;
+}
+
+bool LlvmOptimizerDriver::optimize() {
+  // I think that O0 just skips optimizing entirely?
+
+  LoopAnalysisManager lam;
+  FunctionAnalysisManager fam;
+  // Call graph optimization
+  CGSCCAnalysisManager cgam;
+  ModuleAnalysisManager mam;
+
+  // I'm not 100% sure I'm initializing the passbuilder correctly,
+  // but it apparently can do more if it knows the targetmachine and data
+  // layout.
+  // --I think the remaining stuff can be left as default?
+  // --There's an additional legacy pass manager that'll be used
+  //   when emitting the binary.
+  PassBuilder pb = PassBuilder(m_ir.target_machine_raw());
+
+  // Register analysis passes
+  pb.registerModuleAnalyses(mam);
+  pb.registerCGSCCAnalyses(cgam);
+  pb.registerFunctionAnalyses(fam);
+  pb.registerLoopAnalyses(lam);
+  pb.crossRegisterProxies(lam, fam, cgam, mam);
+
+  ModulePassManager mpm;
+  // Set the optimization pipeline.
+  // Note: O0 will do some correctness/lowering,
+  // and if it becomes necessary to wire up logging/callbacks, O0 should still
+  // run.
+
+  switch (m_opt_lvl) {
+  case OptLevel::Zero: {
+    mpm = pb.buildPerModuleDefaultPipeline(OptimizationLevel::O0);
+    break;
+  }
+
+  case OptLevel::One: {
+    mpm = pb.buildPerModuleDefaultPipeline(OptimizationLevel::O1);
+    break;
+  }
+
+  case OptLevel::Two: {
+    mpm = pb.buildPerModuleDefaultPipeline(OptimizationLevel::O2);
+    break;
+  }
+
+  case OptLevel::Three: {
+    mpm = pb.buildPerModuleDefaultPipeline(OptimizationLevel::O3);
+    break;
+  }
+
+    // NOTE: OptimizationLevel Os/Oz have been removed as of llvm23
+    // --I am annoyed by this, but the reasoning is well justified and I assume
+    //   this will be explicitly documented at the point of stable release.
+    //
+    // --Size is now expected to be done at the function level:
+    //   fn -> addFnAttr(Attribute::OptimizeForSize) roughly Os
+    //   fn -> addFnAttr(Attribute::MinSize) roughly Oz
+    //
+    // --Older versions of llvm (17-22) will still have Os/Oz, but
+    //   might as well lay the groundwork in place to migrate this.
+    //
+    //
+    // ** I have yet to decide whether I want to retain OptLevel::Os/Oz;
+    //    or adopt the explicit size flags minsize/optsize per:
+    //    https://github.com/llvm/llvm-project/pull/191363
+    //
+    // ** for now, these are just going to set the speed to O2, like Os/Oz
+    //    already do.
+  case OptLevel::S: {
+    mpm = pb.buildPerModuleDefaultPipeline(OptimizationLevel::O2);
+    break;
+  }
+
+  case OptLevel::Z: {
+    mpm = pb.buildPerModuleDefaultPipeline(OptimizationLevel::O2);
+    break;
+  }
+  }
+
+  // I'm not exactly sure how to see whether the optimization pass
+  // caused any problems.
+  // I think it's possible to add a Verifier pass?
+  // Or rig up PassInstrumentationCallbacks.
+  mpm.run(m_ir.mod(), mam);
+
+  // For now, I think it's probably fine to just re-verify?
+  // -- clean this up later after looking into error codes/handling proper.
+  m_optimized = !verifyModule(m_ir.mod(), &errs());
+  return m_optimized;
 }

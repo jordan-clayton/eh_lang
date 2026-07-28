@@ -3,9 +3,11 @@
 #include <string>
 #include <vector>
 
-enum class OptimizationLevel { Zero, One, Two, Three, S, Z };
+// ** llvm's own OptimizationLevel enum will conflict with this one
+// so it's easiest to just call the enum something different.
+enum class OptLevel { Zero, One, Two, Three, S, Z };
 // See compiler_context.cpp for implementation.
-std::ostream &operator<<(std::ostream &out, OptimizationLevel const &level);
+std::ostream &operator<<(std::ostream &out, OptLevel const &level);
 
 // TODO: expose a -c for "don't link, output .o only"
 class CompilerContext {
@@ -20,7 +22,7 @@ class CompilerContext {
   bool m_compile_only = false;
   std::vector<std::string> m_input_files{};
   std::string m_output_file_name{};
-  OptimizationLevel m_optimization_level = OptimizationLevel::Three;
+  OptLevel m_optimization_level = OptLevel::Three;
 
 public:
   CompilerContext() = delete;
@@ -35,7 +37,7 @@ public:
   auto dump_ast() const & -> const bool & { return m_dump_ast; }
   auto compile_only() const & -> const bool & { return m_compile_only; }
 
-  auto optimization_level() const & -> const OptimizationLevel & {
+  auto optimization_level() const & -> const OptLevel & {
     return m_optimization_level;
   }
 

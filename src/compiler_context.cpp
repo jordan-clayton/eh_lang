@@ -1,24 +1,24 @@
 #include "compiler_context.hpp"
 #include <string>
 
-std::ostream &operator<<(std::ostream &out, OptimizationLevel const &level) {
+std::ostream &operator<<(std::ostream &out, OptLevel const &level) {
   switch (level) {
-  case OptimizationLevel::Zero:
+  case OptLevel::Zero:
     out << "O0";
     break;
-  case OptimizationLevel::One:
+  case OptLevel::One:
     out << "O1";
     break;
-  case OptimizationLevel::Two:
+  case OptLevel::Two:
     out << "02";
     break;
-  case OptimizationLevel::Three:
+  case OptLevel::Three:
     out << "O3";
     break;
-  case OptimizationLevel::S:
+  case OptLevel::S:
     out << "Os";
     break;
-  case OptimizationLevel::Z:
+  case OptLevel::Z:
     out << "Oz";
     break;
   default:
@@ -43,18 +43,18 @@ CompilerContext::CompilerContext(int argc, char **argv) {
     std::string arg = std::string{argv[i]};
 
     if (arg == "-O0") {
-      m_optimization_level = OptimizationLevel::Zero;
+      m_optimization_level = OptLevel::Zero;
     } else if (arg == "-01") {
-      m_optimization_level = OptimizationLevel::One;
+      m_optimization_level = OptLevel::One;
 
     } else if (arg == "-02") {
-      m_optimization_level = OptimizationLevel::Two;
+      m_optimization_level = OptLevel::Two;
     } else if (arg == "-03") {
-      m_optimization_level = OptimizationLevel::Three;
+      m_optimization_level = OptLevel::Three;
     } else if (arg == "-Os") {
-      m_optimization_level = OptimizationLevel::S;
+      m_optimization_level = OptLevel::S;
     } else if (arg == "-Oz") {
-      m_optimization_level = OptimizationLevel::Z;
+      m_optimization_level = OptLevel::Z;
     } else if (arg == "-emit-llvm") {
       m_emit_llvm = true;
     } else if (arg == "-dump-ast") {
