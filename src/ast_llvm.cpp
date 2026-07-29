@@ -1,4 +1,5 @@
 #include "ast.hpp"
+#include "name_mangling.hpp"
 #include <cassert>
 #include <iostream>
 
@@ -45,9 +46,30 @@
 //    (and expect to crash on systems using llvm 23).
 
 using namespace llvm;
+using namespace eh_mangle;
 using Llctx = LlvmCodegenCtx;
 
 // ------------- UTILITY ------------------------------
+
+// TODO: function to branch on Target architecture + OS to get the
+// size of the libc "int" datatype.
+// I don't want to bring in clang::TargetInfo if it's not all that necessary.
+//
+// Come back to this later after things are up and running.
+Type *get_libc_int_type(Llctx &ctx) {
+  // I'm not 100% sure about this just yet.
+  // I -think- It should be possible to just query the operating system
+  // and architecture.
+  //
+  // Use those to key into some sort of table/branch that only looks for
+  // 16-bit integers.
+  // --> It's a very rare case to encounter any libc integer that isn't
+  //     32 bits.
+  //
+  // ** for now, just return i32.
+  // -- most machines running this are going to have 32-bit integers.
+  return Type::getInt32Ty(ctx.ctx());
+}
 
 // The name conflict resolution isn't really specified and I cannot find a
 // lot which would clarify how to implement this.
@@ -91,7 +113,7 @@ static std::pair<Value *, ExprKind> lookup_addr(Llctx &ctx,
       //
       // NOTE: This name is not concretely settled yet
       // --> a name-mangling scheme has not yet been implemented.
-      if ("__EhArg" == name)
+      if (is_arg(name))
         kind = ExprKind::Pointer;
 
       return {var, kind};
@@ -896,12 +918,110 @@ LLVMExprCodegen binop_shape_4(Binop op, LLVMExprCodegen lhs,
   return binop_shape_3(op, lhs, rhs, ctx, swap);
 }
 
+// ------------- MAIN ---------------------------------
+bool generate_main_entry_point(Llctx &ctx) {
+  // Get the function pointer for main.
+
+  auto eh_main = ctx.get_function(main_name());
+
+  // If this fires, there's an issue with the name mangling.
+  // --This function only gets called if there's a main function detected.
+  assert(eh_main && "No main function found in Llctx.");
+
+  ctx.start_new_function();
+
+  auto word_type = get_word_type(ctx);
+  auto ptr_type = PointerType::get(ctx.ctx(), 0);
+  auto libc_int_type = get_libc_int_type(ctx);
+
+  auto f_type =
+      FunctionType::get(libc_int_type, {libc_int_type, ptr_type}, false);
+
+  // This has to match libc's "main" (as far as I know).
+  auto fn =
+      Function::Create(f_type, Function::ExternalLinkage, "main", ctx.mod());
+
+  // Create a basic block.
+  auto bb = BasicBlock::Create(ctx.ctx(), "main", fn);
+  ctx.builder().SetInsertPoint(bb);
+
+  // Generate argc/argv and register as arguments.
+  // Argc
+  auto fn_args = fn->args();
+
+  auto argc = fn_args.begin();
+  argc->setName("argc");
+  auto argc_alloca = ctx.builder().CreateAlloca(libc_int_type, nullptr, "argc");
+  ctx.builder().CreateStore(argc, argc_alloca);
+  // Argv
+  auto argv = (fn_args.begin() + 1);
+  argv->setName("argv");
+
+  // -> prep Nargs, Arg
+  // -> Nargs is argc - 1 (argc is always at least 1)
+  // -> Args is gep (argv, +1);
+
+  // No need to load again -> just ZExt argc.
+  Value *narg = argc;
+  narg = ctx.builder().CreateZExt(narg, word_type, "libc_int_to_word");
+  // Decrement by one.
+  narg = ctx.builder().CreateSub(narg, ConstantInt::get(word_type, 1),
+                                 "adjust_argc");
+  // Create Arg, is argv + 1.
+  // --Just use opaque pointer type (is char*)
+  Value *arg = ctx.builder().CreateInBoundsGEP(
+      ptr_type, argv, {ConstantInt::get(word_type, 1)}, "adjust_argv");
+
+  // Create the function call.
+  auto eh_f_type = FunctionType::get(word_type, {word_type, ptr_type}, false);
+  // Call the Ehmain function.
+  // --These -always- return a word.
+  Value *ret =
+      ctx.builder().CreateCall(eh_f_type, eh_main, {narg, arg}, "eh_main");
+
+  // Bitcast ret to libc_int_type and return it.
+  ret = ctx.builder().CreateTrunc(ret, libc_int_type);
+  ctx.builder().CreateRet(ret);
+
+  // Run the verifier over it to make sure the IR is correct.
+  // verifyFunction returns 0 on success, 1 on an error.
+  auto ok = !verifyFunction(*fn);
+
+  if (!ok) {
+    std::cerr << "Failed to compile main entry-point function" << std::endl;
+  }
+
+  return ok;
+}
+
 //--------------GLOBAL---------------------------------
 
+// TODO: add a sentinel flag to flip in Llctx to notify whether there's a "main"
+// function.
+// There's a function in the name manging namespace: is_main( string )
+// -> call is_main(m_name) and flip accordingly
+// -> per the semantics of the language, only the -first- declaration should be
+//    used.
+// -> I've yet to fully enforce/track that, but, I think this should probably
+//    skip compiling a second main and throw a warning.
 Value *ASTFnDefn::codegen(Llctx &ctx) {
-  // std::cout << "Processing AST Fn defn" << std::endl;
   // Clear the context to start creating a new fn.
   ctx.start_new_function();
+
+  // One caveat:
+  // -- If this function's name is an Eh "main" and there's already an
+  //    Eh "main", warn and skip codegen.
+  //
+  // --> per the specification, it's allowed to have multiple definitions
+  //     of the same identifier, but only the first occurrence is
+  //     codegen'd.
+  if (is_main(m_name) && ctx.has_main()) {
+    // TODO: swap this to proper error reporting
+    // -> easier to do with additional location data.
+    std::cerr << "Multiple definitions of \"main()\"."
+              << "Subsequent defintions get ignored." << std::endl;
+    return nullptr;
+  }
 
   auto word_type = get_word_type(ctx);
   auto ptr_type = PointerType::get(ctx.ctx(), 0);
@@ -916,6 +1036,10 @@ Value *ASTFnDefn::codegen(Llctx &ctx) {
   // --This isn't -really- part of the language; it's a C thing, so I'm hesitant
   //   to slap that on, but it could be a decision to be exposed if a
   //   "modernize" toggle is implemented.
+  //
+  // TODO:
+  // *** If Os/Oz are set (add this info to the llctx),
+  //     this needs to addAttribute(...), see LlvmIrDriver optimize.
 
   // Create the starting block
   auto bb = BasicBlock::Create(ctx.ctx(), "entry", fn);
@@ -932,22 +1056,22 @@ Value *ASTFnDefn::codegen(Llctx &ctx) {
 
   // Narg
   auto narg = fn_args.begin();
-  narg->setName("__EhNargs");
+  narg->setName(nargs_name());
   // Create the alloca
   auto narg_alloca =
-      ctx.builder().CreateAlloca(word_type, nullptr, "__EhNargs");
+      ctx.builder().CreateAlloca(word_type, nullptr, nargs_name());
   ctx.builder().CreateStore(narg, narg_alloca);
   // Add "__EhNargs" to the symbol table as a named alloca
   // -> it's syntactically a stdlib call, but in-practice it's much easier to
   //    treat as a pseudofunction that just loads the word.
-  ctx.add_fn_arg("__EhNargs", narg_alloca);
+  ctx.add_fn_arg(nargs_name(), narg_alloca);
 
   auto eh_arg = (fn_args.begin() + 1);
-  eh_arg->setName("__EhArg");
+  eh_arg->setName(arg_name());
   // So, this is a pain in the bum <3
   // --The local allocas don't quite let this be as simple as planned.
   // Add to the fn_args and just catch the name on lookup.
-  ctx.add_fn_arg("__EhArg", eh_arg);
+  ctx.add_fn_arg(arg_name(), eh_arg);
 
   // For the remaining parameters, store their GEP
   // -i.e. store the pointer-arithmetic computation so that
@@ -976,13 +1100,26 @@ Value *ASTFnDefn::codegen(Llctx &ctx) {
   }
 
   // Validate the function
-  // --I don't know whether this just crashes the program or not.
-  //   but it's a recommended step, so I suppose we'll find out <3
-  verifyFunction(*fn);
+  // ** verifyFunction returns true if it breaks llvm rules.
+  //    Otherwise, it returns false.
+  auto ok = !verifyFunction(*fn);
+  if (!ok) {
+    // This needs to de-mangle the name before printing to stderr
+    // print out an error warning.
+    std::cerr << "Failed to compile function: " << m_name << std::endl;
+    // I'm not sure whether this should be a hard assert.
+    // Or whether it should just try and codegen as much as possible.
+  }
 
   // Add the function to the named functions map
   // --> I -assume- this will be faster for lookup.
   ctx.add_function(m_name, fn);
+
+  // Update the ctx if this module's name is an Eh "main"
+  if (is_main(m_name)) {
+    ctx.alert_has_main();
+  }
+
   return nullptr;
 }
 
@@ -2867,7 +3004,7 @@ Value *ASTStringCase::codegen(Llctx &ctx) {
     // TODO: come back and change this function to whatever it gets mangled to.
     // Dot-prefixed functions are likely going to create a lot of problems.
     // For now, an underscore-dot is probably fine.
-    auto callee = ctx.mod().getOrInsertFunction("__EhEqual", f_type);
+    auto callee = ctx.mod().getOrInsertFunction(equal_name(), f_type);
 
     auto ret = ctx.builder().CreateCall(callee, {argv_p.first, argv_p.second});
     // All returns are integer, but __EhEqual (.Equal) returns 0 on equal,
@@ -2963,9 +3100,9 @@ Value *ASTInterruptControl::codegen(Llctx &ctx) {
   if (m_delta == InterruptDelta::Enable) {
     // NAMING_CONVENTION_TODO: Come back to this once name mangling/conventions
     // are established.
-    callee = ctx.mod().getOrInsertFunction("__EhEnable", type);
+    callee = ctx.mod().getOrInsertFunction(enable_name(), type);
   } else {
-    callee = ctx.mod().getOrInsertFunction("__EhDisable", type);
+    callee = ctx.mod().getOrInsertFunction(disable_name(), type);
   }
   // There are no arguments to send to this function
   // (for simplicity).

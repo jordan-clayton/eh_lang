@@ -54,6 +54,10 @@ int main(int argc, char **argv) {
   // If this fails, the compiler will crash -> this is, unfortunately, desired,
   // as it cannot compile intermediate object code without access to the
   // system's temporary folder.
+
+  // ** This might be better to set up its -own- temporary file path for caching
+  // object files.
+  // --As of this moment, I am unsure.
   temp_directory = fs::temp_directory_path();
 
   // ** this is expected to change and take in the CompilerContext to pull
@@ -94,7 +98,10 @@ int main(int argc, char **argv) {
       // needs to, to "TMP_FOLDER/src_file_name.o"
 
       // The division operator is overloaded to "join paths"
-      auto o_file = temp_directory / path;
+      // --> NOTE: this has to extract the -filename-,
+      //     otherwise finalization is going to crash out pretty badly, since it
+      //     won't be able to access the file.
+      auto o_file = temp_directory / path.filename();
       // Replace the file extension to ".o"
       o_file.replace_extension(ext);
 
@@ -103,14 +110,29 @@ int main(int argc, char **argv) {
       // -> NOTE: when this function returns nonzero exit codes,
       //    it mustn't push the filename to the o_files, or the linker will get
       //    mad.
+      //
+      // ** This is going to be refactored to return LlvmResult or similar
+      // --> or perhaps -just- the filename (and crash on error)
+      // --> if a module doesn't compile successfully, then this really should
+      // not continue.
       process_file(c_ctx, path);
-
       // Push the path of the temporary file so it can be retrieved for linking.
       o_files.push_back(o_file);
     } else {
       precompiled.push_back(file);
     }
   }
+
+  // -JOIN- o_files with precompiled.
+  o_files.reserve(o_files.size() + precompiled.size());
+  // Then append precompiled to o_files.
+  // --> dump_ast/emit_asm/emit_llvm should never really -have-
+  // precompiled files, but collecting the translation units brings them all
+  // into the PWD.
+  //
+  // --Otherwise these all get fed off to the linker.
+  o_files.insert(o_files.end(), std::make_move_iterator(precompiled.begin()),
+                 std::make_move_iterator(precompiled.end()));
 
   if (c_ctx.dump_ast() || c_ctx.emit_asm() || c_ctx.emit_llvm() ||
       c_ctx.compile_only()) {
@@ -143,7 +165,13 @@ void process_file(CompilerContext const &ctx, const fs::path &file) {
   // This will get replaced depending on what exactly we're doing with it.
   //
   // The division operator is overloaded to "join paths"
-  auto o_file = temp_directory / file;
+  // --> this needs to -extract- the filename, otherwise it'll try and create a
+  //     file with the full qualified path
+  //
+  // NOTE: CLEAN THIS UP WHEN FACTORING OUT MAIN.CPP DRIVER CODE
+  // It'll be a lot easier to just encapsulate this in a namespace
+  // or a class.
+  auto o_file = temp_directory / file.filename();
 
   // Construct a ParserDriver instance to run the parsing.
   // If successful, the Driver will have the ast stored.
@@ -201,6 +229,19 @@ void process_file(CompilerContext const &ctx, const fs::path &file) {
   // TODO: remove this later -- for now, debugging is handy.
   // --- ** uncomment this when needing to compare asts.
   // program->print_node(0);
+  //
+  // ---> print_node() needs to be refactored to take in an ostream.
+  // ---> Emit to the file instead of std::cout.
+  if (ctx.dump_ast()) {
+    auto td = TreeDumper(std::move(program), std::move(o_file));
+
+    // This should, instead just return the result.
+    if (td.finalize()) {
+      std::cerr << "Could not dump tree." << std::endl;
+    }
+    return;
+  }
+
   // ---
   // Construct an llvm Ir driver and give it the ast.
   // At this point the ast gets consumed
@@ -236,10 +277,7 @@ void process_file(CompilerContext const &ctx, const fs::path &file) {
   llvm_ir = std::move(opt_driver).extract_ir();
 
   LlvmFinalizer fin = [&]() {
-    if (ctx.dump_ast()) {
-      auto td = TreeDumper(std::move(llvm_ir), std::move(o_file));
-      return LlvmFinalizer(std::move(td));
-    } else if (ctx.emit_llvm()) {
+    if (ctx.emit_llvm()) {
       auto ll = LlExporter(std::move(llvm_ir), std::move(o_file));
       return LlvmFinalizer(std::move(ll));
     } else if (ctx.emit_asm()) {
@@ -251,14 +289,14 @@ void process_file(CompilerContext const &ctx, const fs::path &file) {
     }
   }();
 
+  // The LlvmFinalizer::BinExporter is completed
+  // and -should- be expected to emit a binary for a well-formed program.
   res = fin.finalize();
 
   if (!res) {
     std::cerr << "Error in finalization pipeline." << std::endl;
     TODO("Implement proper error handling.");
   }
-
-  TODO("Finish Finalizer-To-Result pipeline.");
 }
 
 void collect_translation_units(const std::vector<fs::path> &o_files) {

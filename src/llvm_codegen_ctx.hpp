@@ -22,7 +22,6 @@
 #include <llvm/Target/TargetOptions.h>
 #pragma GCC diagnostic pop
 #include <memory>
-#include <optional>
 #include <string>
 #include <unordered_map>
 
@@ -153,6 +152,10 @@ public:
 // retrieving the data more difficult than I care to deal with;
 // * A function return is much easier and clearer.
 // ---
+// *** TODO: This should have a constructor that takes in the codegen context
+//     --> For OptimizationLevel Os/Oz, optsize/minsize flags should be set
+//         and handled at the function site.
+//     --> Llvm 23 removes Os/Oz completely so upgrading -will- break things.
 class LlvmCodegenCtx {
   // Insofar as I know, there needs to be 1 ctx, 1 module per
   // thread.
@@ -205,6 +208,12 @@ class LlvmCodegenCtx {
   // SELECT STACK (nested select cases)
   std::vector<SelectContext> m_select_stack{};
 
+  // Sentinel for main function.
+  // --> upon successfully doing codegen for a main() function,
+  // this needs to be set.
+  // --> (redefinitions of main need to be a warning, and skipped over).
+  bool m_has_main = false;
+
 public:
   // TODO: this will eventually need to be refactored to take in the
   // CompilerContext.
@@ -223,10 +232,10 @@ public:
     //     modified by tack-args.
     auto cpu = "generic";
     auto features = "";
-    // see above TODO: this should probably be a tack-arg feature to toggle.
-    // std::nullopt sent to createTargetMachine will just use the OS default
-    // (afaik). For now, that's fine.
-    auto rm = std::optional<llvm::Reloc::Model>();
+
+    // I'm not 100% sure how clang does -fPIE, but PIC is fine--the linker
+    // should link as a PIE.
+    auto rm = llvm::Reloc::Model::PIC_;
     auto tm = target.createTargetMachine(triple, cpu, features, opt, rm);
     // Take ownership of the TargetMachine*
     m_tm = std::unique_ptr<LLVMTargetMachine>(std::move(tm));
@@ -245,6 +254,12 @@ public:
   auto ctx() & -> LLVMCtx & { return *m_ctx; }
   auto mod() & -> LLVMMod & { return *m_module; }
   auto mod_raw() -> LLVMMod * { return m_module.get(); }
+  auto has_main() const & -> const bool & { return m_has_main; }
+
+  // In lieu of a mutatable reference with has_main,
+  // this function is (annoying, and) to be used to update the context,
+  // upon visiting ASTFnDefn with an Eh main function.
+  void alert_has_main() { m_has_main = true; }
 
   void add_function(const std::string &name, LLVMFunction *fn) {
     m_named_fns[name] = fn;

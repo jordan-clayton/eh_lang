@@ -1,19 +1,32 @@
 BUILD=build
+OBJDIR=$(BUILD)/obj
 SRC=src
 STDLIB=stdlib
-TMP=stdlib/tmp
+TMP=$(STDLIB)/tmp
 EXAMPLES=examples
 # NOTE: remove -Wfatalerrors once compilation errors are stamped out
 CFLAGS=-Wall -Wextra -Wfatal-errors -Wpedantic
-# DEBUGGING
+# Remember to remove -g when finished debugging
 CFLAGS+=-g
-CXXFLAGS+=-std=c++17
+# TODO: remove -g and -fsanitize upon release
+CXXFLAGS+=-std=c++17 -MMD -MP -g -fsanitize=address
+
 
 BINDIR=usr/local/bin
 LIBDIR=usr/local/lib
 # llvm configuration flags.
 # Currently hard-set to 22; it needs to be >= 17 for opaque pointers
-LLVM := $(shell llvm-config-22 --cxxflags --ldflags --system-libs --libs all)
+# -> libs all is extremely heavy and unnecessary for now.
+# -> only bring in when exposing other targets.
+LLVM := $(shell llvm-config-22 --cxxflags --ldflags --system-libs --libs core native)
+
+# This should instead probably be "find"
+# -> when organzing source files, remember to change this to find.
+SOURCES := $(wildcard $(SRC)/*.cpp)
+OBJECTS := $(patsubst $(SRC)/%.cpp,$(OBJDIR)/%.o,$(SOURCES))
+
+
+-include $(OBJECTS:.o=.d)
 
 .PHONY: all
 all: ehlang stdlib
@@ -24,6 +37,9 @@ install: all
 	# TODO: Figure out how the stdlib is going to work -> windows dlls? etc.
 	# This is -very much not portable-
 	install $(STDLIB)/libeh.a $(LIBDIR)/libeh.a
+
+# TODO: precompile header for llvm stuff.
+# -> compilation is taking tooo long.
 
 # TODO: Preprocessor stuff -> Eh supports manifests and includes
 # The files exist but won't be implemented until the rest of the language is
@@ -36,30 +52,31 @@ install: all
 # pp_lexer.cpp: pp_lexer.l pp_parser.hpp
 # 	lex -o $(SRC)/$@ $^
 
+$(OBJDIR)/%.o: $(SRC)/%.cpp | $(OBJDIR)
+	$(CXX) -c $(CFLAGS) $(CXXFLAGS) $(LLVM) $< -o $@
+
+.PHONY: $(OBJDIR)
+$(OBJDIR):
+	mkdir -pv $(OBJDIR)
+
 # It's been a while since I've made a makefile, these are just so that I don't remember
 # having to re-look up what I've done here.
 # NTS: $@ = automatic variable for "program name"
 # 	 	 $^ = automatic variable for "all prerequisites"
 
-.PHONY: $(SRC)/parser.cpp
 $(SRC)/parser.cpp: $(SRC)/parser.y
 	bison -Wcounterexamples -v -o $@ $^
 
-.PHONY: $(SRC)/parser.hpp
 $(SRC)/parser.hpp: $(SRC)/parser.cpp 
 
-.PHONY: $(SRC)/lexer.cpp
 $(SRC)/lexer.cpp: $(SRC)/lexer.l $(SRC)/parser.hpp
 	flex --header-file=$(SRC)/lexer.h -o $@ $^
 
 .PHONY: parser
 parser: $(SRC)/parser.cpp $(SRC)/lexer.cpp
 
-# NOTE: This should instead factor out the glob construct into a $(SRCFILES) or similar
-#       when the actual parser is up and running.
-.PHONY: ehlang
-ehlang: parser $(SRC)/main.cpp $(BUILD) # pp_parser.cpp pp_lexer.cpp
-	$(CXX) $(SRC)/*.cpp $(LLVM) $(CFLAGS) $(CXXFLAGS) $(LDFLAGS) -o $(BUILD)/$@  
+ehlang: parser $(OBJECTS) $(BUILD)
+	$(CXX) $(OBJECTS) $(LLVM) $(CFLAGS) $(CXXFLAGS) $(LDFLAGS) -o $(BUILD)/$@  
 
 # NOTE: the paths here are rather fragile.
 # --This will need care if things end up changing.
@@ -68,15 +85,19 @@ ehlang: parser $(SRC)/main.cpp $(BUILD) # pp_parser.cpp pp_lexer.cpp
 #
 # -- ar isn't really all that portable
 # -- look into this later once it's relevant.
+# *** The C stuff -must- be recompiled with -fPIC
+# *** It's highly likely that anything compiled with ehlang should
+#     also have a -fPIC? I'm not sure--this needs some investigation.
 stdlib: ehlang $(TMP)
 	cd  $(TMP) && \
 	../../$(BUILD)/ehlang -c ../../$(STDLIB)/*.eh && \
-	$(CC) -c ../../$(STDLIB)/*.c
+	$(CC) -fPIC -c ../../$(STDLIB)/*.c 
 	cd $(TMP) && ar rcs ../libeh.a *.o
 
 # EXAMPLES
 # These all call IO stuff, 
 # so they'll require to link with STDLIB/libeh.a
+# I -think- these shouldn't actually be phony, but I'm not sure.
 .PHONY: hello
 hello: ehlang stdlib
 	$(BUILD)/ehlang -o hello	$(EXAMPLES)/hello.eh $(STDLIB)/libeh.a
@@ -101,6 +122,7 @@ $(BUILD):
 $(TMP):
 	mkdir -pv $(TMP)
 
+# NOTE: clean is going to also nuke OBJDIR, since it's in build.
 .PHONY: clean
 clean:
 	rm -rf *.o *.a *.out $(SRC)/parser.cpp $(SRC)/parser.hpp $(SRC)/lexer.cpp $(SRC)/parser.output $(BUILD) $(TMP)

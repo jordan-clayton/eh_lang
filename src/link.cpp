@@ -117,8 +117,8 @@ int link_program(CompilerContext const &ctx,
 
   // Push the files to link to argv.
   for (auto &ofile : object_files) {
-    auto str_name = ofile.string();
-    argv.push_back(const_cast<char *>(str_name.c_str()));
+    // This is fine, since ofiles live longer than the process.
+    argv.push_back(const_cast<char *>(ofile.c_str()));
   }
 
   argv.push_back(nullptr);

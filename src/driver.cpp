@@ -7,6 +7,7 @@
 #pragma GCC diagnostic ignored "-Wpedantic"
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #pragma GCC diagnostic ignored "-Wshadow"
+#include <llvm/IR/LegacyPassManager.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/Passes/PassBuilder.h>
 // If ever it is required to expose machinery for callbacks (logging, etc.)
@@ -79,6 +80,16 @@ void ParserDriver::scan_end() {
   }
 }
 
+bool LlvmIrDriver::generate_main() {
+  // The implementation for this is currently in ast_llvm.cpp
+  // --> if targeting other build targets,
+  //     factor the function signature into another header
+  //     **to conditionally-compile based on other build
+  //     targets/implementations.
+  m_generated = generate_main_entry_point(m_llvm_ctx);
+  return m_generated;
+}
+
 bool LlvmIrDriver::generate_ir() {
   // Right now, there -are- no explicit error/warning codes implemented.
   // The codegen just crashes/fails with malformed programs and bugs.
@@ -86,6 +97,13 @@ bool LlvmIrDriver::generate_ir() {
   m_ast->codegen(m_llvm_ctx);
   // verifyModule returns -true- on a malformed module.
   m_generated = !verifyModule(m_llvm_ctx.mod(), &errs());
+
+  // If the IR was generated properly and there -is- a main function
+  // There needs to be an additional tiny "main" shim
+  // that follows (and translates) libc main-function conventions.
+  if (m_generated && m_llvm_ctx.has_main()) {
+    generate_main();
+  }
   return m_generated;
 }
 
@@ -187,8 +205,46 @@ bool LlvmOptimizerDriver::optimize() {
 // --> m_ready gets set when the Object constructor is called with ir and a
 // path.
 bool BinExporter::finalize() {
-  assert(false && "TODO: implement binary export.");
+  // The module already has a target machine and data layout before codegen
+  // time. So there's no need to set that up again.
+
+  std::error_code ec;
+
+  // I'm not sure what sys::fs::OF_None is for--TODO: look this up.
+  auto dest = raw_fd_ostream(m_out_path.string(), ec, sys::fs::OF_None);
+
+  // If there's an error code -- return from the function.
+  // TODO: centralize the error reporting to happen at a single site.
+  if (ec) {
+    errs() << "Could not open file: " << m_out_path.string()
+           << " Error: " << ec.message() << "\n";
+    return false;
+  }
+
+  // Afaik this is the "modern" ObjectFile and target machine o_files inherit
+  // from this.
+  // **CGFT_ObjectFile is (might be?) deprecated.
+  auto file_type = CodeGenFileType::ObjectFile;
+
+  // Emitting a binary requires the legacy passmanager.
+  legacy::PassManager pass;
+
+  if (m_ir.target_machine_raw()->addPassesToEmitFile(pass, dest, nullptr,
+                                                     file_type)) {
+    errs() << "The TargetMachine can't emit a file of this type.\n";
+    return false;
+  }
+
+  // legacy::PassManager::run returns true if any of the passes modify the
+  // module. At this time I am unsure whether that is a problem (lol).
+  // --but that's something that can be accounted for if a change indicates a
+  // problem.
+  pass.run(m_ir.mod());
+  dest.flush();
+  return true;
 }
+
+// -> this needs to be constructed
 bool TreeDumper::finalize() { assert(false && "TODO: implement tree export."); }
 bool AsmExporter::finalize() { assert(false && "TODO: implement asm export."); }
 bool LlExporter::finalize() {

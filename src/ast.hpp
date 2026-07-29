@@ -7,18 +7,10 @@
 #include <string>
 #include <vector>
 
-// NOTE: consider adding move-constructors that take in strings by value.
-// A lot of this might result in unnecessary copying.
-
-// Forward declare LLVM values, everythings going into
-// ast.cpp and ast_llvm.cpp
-
-static constexpr auto FFI_PREFIX = "c_";
-static constexpr auto FFI_PREFIX_LEN =
-    std::char_traits<const char>::length(FFI_PREFIX);
-
 // TODO: move the comment yapping to ast.cpp so that the header is easier to
 // read;
+// TODO-TWICE: just delete most of the yapping and replace with proper
+// documentation.
 
 // TODO: until the implementation is known to be correct and can compile
 // a correctly written eh_program, the codegen should
@@ -30,6 +22,10 @@ static constexpr auto FFI_PREFIX_LEN =
 // binops/relational ops) Include "parser.hpp"
 // After bison generates the parser, the token-integer mappings will be
 // generated and accessible.
+
+// Pass in the context so that the main function can be looked up
+// for a direct call.
+bool generate_main_entry_point(LlvmCodegenCtx &llc_ctx);
 
 class AST {
   // NOTE: this has to be initialized in the constructor.

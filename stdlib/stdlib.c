@@ -19,7 +19,8 @@
 
 // Until a full state-machine and format string are written in Eh.
 // this is going to be used to bootstrap printf.
-uintptr_t _Ehprintf(uintptr_t nargs, uintptr_t *args) {
+// ** also, some of this is probably wrong--expect there to be some crusty bits.
+uintptr_t __Ehprintf(uintptr_t nargs, uintptr_t *args) {
   uintptr_t retval = 0;
 
   // Early return.

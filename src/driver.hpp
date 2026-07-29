@@ -199,6 +199,8 @@ class LlvmIrDriver {
   // generating.
   bool m_generated = false;
 
+  bool generate_main();
+
   // TODO: error codes
 public:
   LlvmIrDriver() = delete;
@@ -262,6 +264,11 @@ public:
   LlvmIr extract_ir() & = delete;
 };
 
+// ** not sure yet--> maybe add std::err_code
+// as a member.
+// Right now, errors/warnings are shoved out right when they happen.
+// --That's fine for now, but really difficult to manage.
+// --> TODO: come back to this and clean up.
 class BinExporter {
   bool m_ready = false;
   LlvmIr m_ir;
@@ -278,15 +285,17 @@ public:
   bool finalize();
 };
 
+// *** This isn't part of the finalizer.
+// *** The tree needs to be dumped before consuming and generating IR.
 class TreeDumper {
   bool m_ready = false;
-  LlvmIr m_ir;
+  std::unique_ptr<ASTStatement> m_ast;
   fs::path m_out_path;
 
 public:
   TreeDumper() = delete;
-  TreeDumper(LlvmIr ir, fs::path out_path)
-      : m_ir{std::move(ir)}, m_out_path{std::move(out_path)} {
+  TreeDumper(std::unique_ptr<ASTStatement> ast, fs::path out_path)
+      : m_ast{std::move(ast)}, m_out_path{std::move(out_path)} {
     // TODO: check what llvm uses for it's ast-dump.
     m_out_path.replace_extension("ast");
     m_ready = true;
@@ -329,11 +338,10 @@ public:
 // **concepts would be nice, but I believe they're in C++23.
 // It doesn't really matter.
 class LlvmFinalizer {
-  std::variant<BinExporter, TreeDumper, LlExporter, AsmExporter> m_finalizer;
+  std::variant<BinExporter, LlExporter, AsmExporter> m_finalizer;
 
 public:
   LlvmFinalizer(BinExporter b) : m_finalizer{std::move(b)} {}
-  LlvmFinalizer(TreeDumper t) : m_finalizer{std::move(t)} {}
   LlvmFinalizer(LlExporter l) : m_finalizer{std::move(l)} {}
   LlvmFinalizer(AsmExporter a) : m_finalizer{std::move(a)} {}
   bool finalize();

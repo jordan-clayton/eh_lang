@@ -4,7 +4,7 @@
 
 \ This is typeset from the specification (see: references)
 
-.Equal( s1, s2) 
+.Equal( s1, s2 ) 
   
   \ Compare s1 to s2.
   

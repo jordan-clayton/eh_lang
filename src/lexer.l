@@ -40,13 +40,10 @@
   #include<cctype>
 
   #include "parser.hpp"
-   /* TODO: create a namespace for reserved_identifiers.
-      to make it easier to remember why the heck this is here.
-      The reserved_identifiers namespace can also include
-      known libc/eh stdlib names  st. a proper mangling solution
-      can be designed.
-    */
-  #include "reserved_identifiers.hpp"
+  /* This is just going to check for stdlib-like identifiers. 
+     The name mangling proper happens in parsing. 
+  */
+  #include "name_mangling.hpp"
   /* This has to match the signature defined in parser.y 
      From what I can find, generating the bridge can be a little unwieldy, 
      and this will make it such that it's easier to
@@ -150,12 +147,20 @@ ALPHA_CHARACTER ([\._]|{LETTER})
 
      --bytes are limited to 1 character in Eh, so this would -technically-
        be a violation of the specification.
+     -- TODO: factor the switch case into a "is_esc_ascii" function or similar
+        -> this needs to be escaped in the string swap method below, 
+           since the Original Eh had \n as two valid characters.
   */
    char ch = yytext[1];
    switch (ch) {
      case '\n':
      case '\t':
-     /* TODO: other control characters -> also, lol, test that the control character gets escaped properly.*/
+     case '\r':
+     /* I'm not sure whether trying to catch EOF \e is smart here.
+        Neither for the null byte, but this still has yet to be tested.
+     */
+     case '\0':
+     /* TODO: other control characters.*/
       {
         std::cerr << loc << ": " << "INVALID MODERN CONTROL CHARACTER " << "\\"<< ch <<" "<< std::endl;
         yyterminate();
@@ -171,7 +176,13 @@ ALPHA_CHARACTER ([\._]|{LETTER})
     char ch = yytext[2];
     char modern = '\n';
     switch (ch) {
-      /*TODO: add the control characters and do the swap here.*/
+      case 'n':break;
+      case 't':{modern = '\t'; break;}
+      case 'r':{modern = '\r'; break;}
+      /* I'm not sure whether this will cause a problem or not. */
+      case '0':{modern = '\0'; break;}
+      case 'e':{modern = EOF; break;}
+      /*TODO: add remaining control characters.*/
       default:
         break;
     }
@@ -289,18 +300,16 @@ ALPHA_CHARACTER ([\._]|{LETTER})
    /* There's no escape characters to swap
       per the grammar, so just transform to_lower. 
       Eh identifiers are case-insensitive. 
-      -- EXCEPT in the case of either .Args(n) .Nargs()
-      -- These are no-mangle explicitly such that their original functionality
-         can be emulated as closely as possible. */
+
+      --Except for stdlib identifiers.
+      - Anything known to be part of the Eh Stdlib are currently mapped.
+      - Anything dot-prefixed are assumed to be part of Eh Stdlib or Thoth,
+        and are treated as "don't lowercase"
+      
+      - All identifiers get mangled according to the scheme in name_mangling.hpp
+   */
    
-   std::string_view arg_test{ARGS, ARGS_LEN};
-   std::string_view narg_test{NARGS, NARGS_LEN};
-    
-    /* Check whether we have a match with Arg or Narg.
-       If we do not, then it's a "regular" identifier that can
-       be mangled into lowercase 
-     */
-   if (arg_test != identifier && narg_test != identifier) {
+   if (!eh_mangle::in_stdlib(identifier)) {
      std::transform(identifier.begin(), identifier.end(), identifier.begin(), [](unsigned char c) {
        return std::tolower(c);
      });
@@ -366,6 +375,9 @@ std::string replace_escape_chars(const std::string& in_str){
         switch (ch2) {
           case 'n':
           case 't':
+          case 'r':
+          case '0':
+          case 'e':
             /* TODO: fill in the rest of the escape char cases.*/
             {
               replaced.push_back('\\');
@@ -380,7 +392,11 @@ std::string replace_escape_chars(const std::string& in_str){
             }
         }
 
-        /* TODO: regular \escape_char replacement. */
+        /* TODO: modern ascii \escape_char replacement.
+           These need an additional \\ added to them.
+           --> this needs to call a boolean-function to switch
+           on the characters or incur a giant if-else ladder
+        */
       } else {
         replaced.push_back(ch);
       } 

@@ -12,14 +12,13 @@
 // This, I believe, is for the llvm::errors() stream object.
 #include <llvm/Support/raw_ostream.h>
 #pragma GCC diagnostic pop
-#include <memory>
 #include <string>
 
 using namespace llvm;
 using namespace llvm::sys;
 namespace llvm_init {
 static Triple triple;
-static std::unique_ptr<const Target> target;
+static const Target *target = nullptr;
 
 // Also, just store DataLayout here, I don't think targetMachine actually needs
 // to live much longer than initialization.
@@ -39,17 +38,18 @@ void initialize_llvm() {
 
   triple = Triple(getDefaultTargetTriple());
   std::string error;
-  auto tgt = TargetRegistry::lookupTarget(triple, error);
+  target = TargetRegistry::lookupTarget(triple, error);
 
   // Perhaps this should have some sort of sentinel/data value,
   // or return a boolean indicating success/failure
   // so that the pipeline can be halted.
-  if (!tgt) {
+  if (!target) {
     errs() << "Failed to look up machine target:" << error << "\n";
-    return;
-  }
 
-  target = std::unique_ptr<const Target>(std::move(tgt));
+    // For now, halt on this error--the compilation pipline should not move
+    // forward if there's no target.
+    exit(1);
+  }
 }
 
 const Triple &get_target_triple() { return triple; }

@@ -34,6 +34,7 @@
   #include<cassert>
   #include<algorithm>
   #include "ast.hpp"
+  #include "name_mangling.hpp"
    /* Holds binops/unary ops with their actual
       semantic meaning separated from token. */
   #include "ops.hpp"
@@ -63,7 +64,16 @@
 
  /* TODO: enforce lvalue assignment invariant during parsing.
     -> lhs has to be ASTVariableExpr or ASTWordDeref (or ASTStringDeref on =)
+    
  */
+
+  /* NOTE TWICE: There are likely going to be memory leaks from some boo-boos made in the tree construction.
+     -- check for call sites with unique_ptr::release() -> these should be .get() if just dereferencing,
+        or move-dereferencing (since unique_ptr can't be copied).
+    
+     *****
+     -- Only call unique_ptr::release() when it's being passed into a constructor for another unique pointer.
+  */
 
 
 
@@ -549,7 +559,7 @@ auto_var: identifier {
         | identifier LLARRY auto_size RLARRY  {
           std::unique_ptr<ASTExpr> num = std::move($3);
           assert(num -> type() == ASTType::ASTNumber && "Type Invariant violated in auto_size production.");
-          ASTNumber a_size = *static_cast<ASTNumber*>(num.release());
+          ASTNumber &a_size = *static_cast<ASTNumber*>(num.get());
           size_t arr_size = a_size.value();
           auto var = ASTArrayVariable(std::move($1), arr_size);
           $$ = std::make_unique<ASTArrayVariable>(std::move(var));
@@ -559,7 +569,7 @@ auto_var: identifier {
         | identifier LCURLY auto_size RCURLY {
           std::unique_ptr<ASTExpr> num = std::move($3);
           assert(num -> type() == ASTType::ASTNumber && "Type Invariant violated in auto_size production.");
-          ASTNumber a_size = *static_cast<ASTNumber*>(num.release());
+          ASTNumber &a_size = *static_cast<ASTNumber*>(num.get());
           size_t arr_size = a_size.value();
           auto var = ASTStringVariable(std::move($1), arr_size);
           $$ = std::make_unique<ASTStringVariable>(std::move(var));
@@ -845,7 +855,7 @@ string_case : named_case statement {
                 /* Consume the innards of the default case (i.e. rip out the statement) 
                    and construct a string-case with holds_default set to true.
                    s_case (old) will die at the end of this scope. */
-                ASTDefaultCase dc = std::move(*static_cast<ASTDefaultCase*>(s_case.release()));
+                ASTDefaultCase dc = std::move(*static_cast<ASTDefaultCase*>(s_case.get()));
                 auto new_s_case = ASTStringCase(std::move(dc));
                 new_s_case.add_case(std::move($1));
                 $$ = std::make_unique<ASTStringCase>(std::move(new_s_case));
@@ -935,7 +945,7 @@ word_case : w_label statement {
               wc -> add_case(std::move($1));
               $$ = std::move(wc);
             } else {
-              ASTDefaultCase dc = std::move(*static_cast<ASTDefaultCase*>(w_case.release()));
+              ASTDefaultCase dc = std::move(*static_cast<ASTDefaultCase*>(w_case.get()));
               auto new_w_case = ASTWordCase(std::move(dc));
               new_w_case.add_case(std::move($1));
               $$ = std::make_unique<ASTWordCase>(std::move(new_w_case));
@@ -1574,12 +1584,21 @@ identifier : IDENTIFIER {
             /* There is no ASTIdent or similar, since it's not quite
                needed - instead this propagates the string up to
                the nearest higher nonterminal for its emplacement in the AST.
+
+               -- -All- Eh identifiers are mangled:
+               _Ehidentifier for non (known) stdlib
+               __Ehidentifier for known stdlib and dot (.) prefixed identifiers
+               like .Arg(n).
+               
+               -- It's easiest to just do all of them, rather than try to pick
+               which are functions/which are variables.
+               --> the information will end up getting stripped out anyway.
+
                */
-            
-            /* Move instead of copy; The string gets constructed by the lexer
-               and propagating things up with copy-assignment is slow.
-             */
-            $$ = std::move($1);
+             
+            auto id = std::move($1);
+            eh_mangle::mangle_name(id);
+            $$ = std::move(id);
            }
            ;
 %% 
@@ -1703,13 +1722,13 @@ std::unique_ptr<ASTExpr> check_swap_args_nargs(std::unique_ptr<ASTExpr> id, std:
   if (id -> type() == ASTType::ASTVariableExpr) {
     auto &var = *static_cast<ASTVariableExpr*>(id.get());
 
-    if (var.name() == ".Nargs") {
-      auto swap = ASTVariableExpr("__EhNargs");
+    if (eh_mangle::is_nargs(var.name())) {
+      auto swap = ASTVariableExpr(eh_mangle::nargs_name());
       return std::make_unique<ASTVariableExpr>(std::move(swap));
     }
     
-    if (var.name() == ".Arg") {
-      auto lhs = std::make_unique<ASTVariableExpr>("__EhArg");
+    if (eh_mangle::is_arg(var.name())) {
+      auto lhs = std::make_unique<ASTVariableExpr>(eh_mangle::arg_name());
       // This should be a proper error msg.
       assert(params.size() == 1 && "Invalid number of arguments sent to .Arg");
       auto swap = ASTWordDeref(std::move(lhs), std::move(params[0]));
