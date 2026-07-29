@@ -17,6 +17,21 @@
 
 // NOTE: these will need to be changed once name mangling is settled.
 
+// NOTE TWICE: &ffi_type_double/&ffi_type_float need to be in different
+// registers.
+// -- If/when adding floating point support; I think the easiest is to just
+//    let printf be for integers/pointers only (as these are -the only- data in
+//    Eh).
+//
+// ** a fl_printf() or similar for floating point is something to consider
+//  -- but make sure that its machinery is documented %f (or %lf) only, no
+//     mixing with integers, etc.
+//
+// ** a handcrafted printf (or at least a small string scanner)
+//    could alleviate this problem in its entirety.
+// --> (i.e. scan the string for all format specifiers and record types).
+// --> it will slow things down, but it would be nicer to use.
+
 // Until a full state-machine and format string are written in Eh.
 // this is going to be used to just bootstrap libc printf.
 // ** also, some of this is probably wrong--expect there to be some crusty bits.
