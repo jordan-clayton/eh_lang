@@ -374,20 +374,40 @@ std::string replace_escape_chars(const std::string& in_str){
         char ch2 = in_str[i + 1];
         switch (ch2) {
           case 'n':
-          case 't':
-          case 'r':
-          case '0':
-          case 'e':
-            /* TODO: fill in the rest of the escape char cases.*/
             {
-              replaced.push_back('\\');
-              replaced.push_back(ch2);
+              replaced.push_back('\n');
+              i++;
+              break;
+            }
+          case 't':
+            {
+              replaced.push_back('\t');
+              i++;
+              break;
+            }
+          case 'r':
+            {
+              replaced.push_back('\r');
+              i++;
+              break;
+            }
+          case '0':
+            {
+              replaced.push_back('\0');
+              i++;
+              break;
+            }
+          case 'e':
+            {
+              replaced.push_back(EOF);
               i++;
               break;
             }
           default:
-            {replaced.push_back(ch);
-             i++;
+            { 
+              replaced.push_back(ch);
+              replaced.push_back(ch2);
+              i++;
              break;
             }
         }
@@ -401,6 +421,6 @@ std::string replace_escape_chars(const std::string& in_str){
         replaced.push_back(ch);
       } 
   }
-  
+
   return replaced;
 }

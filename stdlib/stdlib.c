@@ -36,27 +36,28 @@ uintptr_t __Ehprintf(uintptr_t nargs, uintptr_t *args) {
     return retval;
   }
 
-  uintptr_t num_args = nargs - 1;
-
-  // This -shouldn't- ever fire, but
-  // stranger things have happened.
-  if ((intptr_t)num_args < 1) {
-    retval = (uintptr_t)printf("Underflow bug.");
-    return retval;
-  }
-
+  // Nargs includes the format string.
+  // args[0] is the format string
+  // args[1] is the first variadic.
+  // --Printf requires all of these.
   ffi_cif cif;
-  ffi_type *f_args[num_args];
-  void *f_values[num_args];
+  ffi_type *f_args[nargs];
+  void *f_values[nargs];
 
-  // This is passing everything as char*
-  for (size_t i = 0; i < num_args; ++i) {
+  // The first argument is assumed to be char*
+  f_args[0] = &ffi_type_pointer;
+  f_values[0] = &args[0];
+
+  // I'm not quite sure how to handle this.
+  // --> since pointers/words are different types for libc,
+  //     this is resulting in some terrible garbage data.
+  for (size_t i = 1; i < nargs; ++i) {
     f_args[i] = &ffi_type_pointer;
-    f_values[i] = &args[i + 1];
+    f_values[i] = &args[i];
   }
 
   // FFI_TYPE_C_INT is the -return- type of the ffi call.
-  if (ffi_prep_cif_var(&cif, FFI_DEFAULT_ABI, 1, num_args, &FFI_TYPE_C_INT,
+  if (ffi_prep_cif_var(&cif, FFI_DEFAULT_ABI, 1, nargs, &FFI_TYPE_C_INT,
                        f_args) == FFI_OK) {
 
     ffi_call(&cif, FFI_FN(printf), &retval, f_values);

@@ -2420,11 +2420,12 @@ Value *ASTStringVariable::codegen(Llctx &ctx) {
   // supposed to be left completely uninitialized to place responsibility
   // on the programmer.
   // If not, and it should be null-initialized, uncomment these few lines
-  // auto ptr_size = ctx.mod().getDataLayout().getPointerSizeInBits();
+  // --- I believe per the spec it's supposed to be zero'd out
+  auto ptr_size = ctx.mod().getDataLayout().getPointerSizeInBits();
   // // Get the LLVM repr for said word.
-  // auto size_type = Type::getIntNTy(ctx.ctx(), ptr_size);
-  // auto size = ConstantInt::get(size_type, m_size + 1);
-  // tmp.CreateMemSet(alloca, ConstantInt::get(type, 0), size, MaybeAlign(1));
+  auto size_type = Type::getIntNTy(ctx.ctx(), ptr_size);
+  auto size = ConstantInt::get(size_type, m_size + 1);
+  tmp.CreateMemSet(alloca, ConstantInt::get(type, 0), size, MaybeAlign(1));
 
   ctx.add_auto(m_name, alloca, ExprKind::BytePointer);
   // This doesn't actually -need- to, nor probably should it get returned.
