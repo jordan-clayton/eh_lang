@@ -2,6 +2,7 @@
 
 static const char *proc = "cc";
 static const char *tack_o = "-o";
+static const char *tack_ffi = "-lffi";
 
 // WINDOWS
 // This is probably going to be wrong. I don't currently have a setup to test
@@ -44,11 +45,11 @@ int link_program(CompilerContext const &ctx,
     return -1;
 
   std::ostringstream cmd;
-  cmd << "cc";
+  cmd << proc;
 
   auto outfile_name = ctx.outfile_name();
   if (!outfile_name.empty()) {
-    cmd << " -o ";
+    cmd << tack_o;
     cmd << escape_quotes(outfile_name) << " ";
   }
 
@@ -58,6 +59,10 @@ int link_program(CompilerContext const &ctx,
 
     cmd << escape_quotes(object_files[i]);
   }
+
+  // Since libeh.a currently relies on libffi for a small subset of functions
+  // it needs to have -lffi tacked onto cmd.
+  cmd << tack_ffi;
 
   auto cmd_str = cmd.str();
   // I'm not sure whether the null byte is needed here, or if str.data() is fine
@@ -103,8 +108,8 @@ int link_program(CompilerContext const &ctx,
     return -1;
 
   std::vector<char *> argv;
-  // cc + -o + filename + nullptr (at the end) + object files.
-  argv.reserve(4 + object_files.size());
+  // cc + -o + filename + -lffi + nullptr (at the end) + object files.
+  argv.reserve(5 + object_files.size());
   argv.push_back(const_cast<char *>(proc));
   auto outfile_name = ctx.output_file_name();
 
@@ -120,6 +125,14 @@ int link_program(CompilerContext const &ctx,
     // This is fine, since ofiles live longer than the process.
     argv.push_back(const_cast<char *>(ofile.c_str()));
   }
+
+  // Tack on lffi for libeh.a stdlib
+  // Hopefully this can be removed soonish:
+  // libeh.a builds a dynamic call to printf using libffi.
+  // Nothing else does, at the moment,
+  // and if that's the case (and Ehprintf) get implemented in Eh (or C).
+  // then this can get removed.
+  argv.push_back(const_cast<char *>(tack_ffi));
 
   argv.push_back(nullptr);
 

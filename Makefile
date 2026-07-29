@@ -64,6 +64,11 @@ $(OBJDIR):
 # NTS: $@ = automatic variable for "program name"
 # 	 	 $^ = automatic variable for "all prerequisites"
 
+# NOTE: there's still a bit of goopiness with flex/bison.
+# --> running make in parallel probably is to blame,
+#     but if getting compile errors because of flex/bison circular dependencies
+#     then just make clean and make again.
+
 $(SRC)/parser.cpp: $(SRC)/parser.y
 	bison -Wcounterexamples -v -o $@ $^
 
@@ -91,7 +96,7 @@ ehlang: parser $(OBJECTS) $(BUILD)
 stdlib: ehlang $(TMP)
 	cd  $(TMP) && \
 	../../$(BUILD)/ehlang -c ../../$(STDLIB)/*.eh && \
-	$(CC) -fPIC -c ../../$(STDLIB)/*.c 
+	$(CC) -c ../../$(STDLIB)/*.c -fPIC
 	cd $(TMP) && ar rcs ../libeh.a *.o
 
 # EXAMPLES

@@ -18,7 +18,7 @@
 // NOTE: these will need to be changed once name mangling is settled.
 
 // Until a full state-machine and format string are written in Eh.
-// this is going to be used to bootstrap printf.
+// this is going to be used to just bootstrap libc printf.
 // ** also, some of this is probably wrong--expect there to be some crusty bits.
 uintptr_t __Ehprintf(uintptr_t nargs, uintptr_t *args) {
   uintptr_t retval = 0;
@@ -28,12 +28,23 @@ uintptr_t __Ehprintf(uintptr_t nargs, uintptr_t *args) {
     return retval;
   }
 
+  // If it's a single argument--it's assumed to be a string-pointer.
+  // Just pass this through to printf.
   if (nargs == 1) {
     char *str = (char *)*args;
-    printf("%s", str);
+    retval = (uintptr_t)printf("%s", str);
+    return retval;
   }
 
   uintptr_t num_args = nargs - 1;
+
+  // This -shouldn't- ever fire, but
+  // stranger things have happened.
+  if ((intptr_t)num_args < 1) {
+    retval = (uintptr_t)printf("Underflow bug.");
+    return retval;
+  }
+
   ffi_cif cif;
   ffi_type *f_args[num_args];
   void *f_values[num_args];

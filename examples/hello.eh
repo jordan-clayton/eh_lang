@@ -17,11 +17,11 @@ main () {
   \Stack strings are a little hard to work with; dereferencing a pointer dereferences a word.
   \Access bytes by doing the following:
 
-  hello{0} = 'h';
-  hello{1} = 'e';
-  hello{2} = 'l';
+  hello{0} = 'w';
+  hello{1} = 'o';
+  hello{2} = 'r';
   hello{3} = 'l';
-  hello{4} = 'o';
+  hello{4} = 'd';
   
   if (a < 2 ) {
     printf("No command line arguments passed in!*n"); \ Escape chars are escaped with *
@@ -30,6 +30,7 @@ main () {
     printf("Num cmd line args: %d*n", a);
   }
   
+  printf("stack string hello: *n");
   printf("%s*n", hello); 
   
   \ Eh strings are null-terminated (like C).
@@ -37,5 +38,7 @@ main () {
      c = hello_world{i};   \Byte constants are legal and are right-aligned in a word.
      putchar(c);
   }
+  \ Append a final newline.
+  putchar('*n');
   
 }

@@ -6,7 +6,10 @@ src/parser.hpp
 src/parser.cpp
 src/lexer.h
 
-
+# Example files
+hello
+matrix
+select
 
 # Language server stuff
 .ccls-cache
