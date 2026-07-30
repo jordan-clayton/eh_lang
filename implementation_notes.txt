@@ -1,12 +1,10 @@
 # Some tricky-sticky bits about the language that need extra care:
 
-## Name mangling:
-- Name mangling is planned and (soon) to be implemented.
-- c_prefixed functions will not be mangled
-- Stdlib and OS-primitive values will be mangled to avoid problems with "."-prefixed identifiers.
-- It will be advised to avoid c_. functions; I'm not sure yet whether I'll mangle those.
-- Expect to see a name_mangling.hpp/cpp with mapping tables and utility functions.
-- A mangling scheme has not been fully decided; my best-guess placeholder can be found in ast_llvm.cpp
+## Short-circuit evaluation:
+- This has yet to be implemented correctly
+- The current binop implementation uses eager-evaluation to cut-down on assumed combinatorial explosion
+- I am hard-pressed to believe it's as complicated as I'm thinking it is
+- This needs to be refactored ASAP, as .Equal's behavior predicates on short-circuiting.
 
 ## Twit(...) inline assembly:
 - This is planed, and is still TODO.
@@ -49,16 +47,26 @@
 
 
 ## FFI:
-- This is planned and requires documentation.
-- c_prefixed names won't get mangled, so they will be callable from C.
+- This requires documentation.
+- c_prefixed names won't get mangled--but they will have their prefix c_ stripped, so they will be callable from C.
 - Any C code that calls Eh functions needs to respect the stack-based calling conventions of Eh.
 - All functions have type signature: (uintptr_t, uintptr_t*) -> uintptr_t
 
 - If instead the desire is to call C code from Eh, entry bindings are required.
-- Wrap the C code in an entry function with the signature from above.
+- Wrap the C code in an entry function with the signature from above and call the function with a c_prefix
+
+## Errors:
+- Right now, everything basically just hard-asserts on what a correct program should be.
+- That will begin to be a problem when multithreading, as it is one now.
+- I have yet to decide on -how- I necessarily want that to go.
+
+## Code structure and quality:
+- LOL.
+- If it works, it is a good code.
+- (cleanup is TODO).
 
 ## Manifests
-- This is planned to be tackled after the compiler is able to compile simple programs.
+- This is planned to be tackled after the compiler is able to compile simple programs that run correctly.
 
 - I require to spend more time with flex/bison to learn how to hijack the token stream
   - I believe it's possible on a %Manifest to bring in the file; I'm not 100% sure
