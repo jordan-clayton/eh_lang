@@ -54,6 +54,9 @@ struct LoopContext {
 struct SelectContext {
   LLVMValue *select;
   LLVMBasicBlock *b_merge;
+  // This is mainly for verification purposes
+  // -> this has to be set before entering the case generation loop.
+  int case_no = -1;
   SelectContext(LLVMValue *s, LLVMBasicBlock *m) : select{s}, b_merge{m} {};
 };
 
@@ -311,7 +314,7 @@ public:
 
   void pop_loop_context() {
     if (m_loop_context_stack.empty())
-      assert(false && "Popping empty loop context stack--likely a bug.");
+      assert(false && "Popping empty loop context stack.");
     m_loop_context_stack.pop_back();
   }
 
@@ -319,9 +322,15 @@ public:
     m_select_stack.push_back(s_ctx);
   }
 
+  void update_select_context_current_case(int case_no) {
+    if (m_select_stack.empty())
+      assert(false && "Updating select context case with empty stack.");
+    m_select_stack.back().case_no = case_no;
+  }
+
   void pop_select_context() {
     if (m_select_stack.empty())
-      assert(false && "Popping empty select context stack--likely a bug.");
+      assert(false && "Popping empty select context stack.");
 
     m_select_stack.pop_back();
   }

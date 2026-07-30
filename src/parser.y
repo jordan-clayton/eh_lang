@@ -65,6 +65,8 @@
  /* TODO: enforce lvalue assignment invariant during parsing.
     -> lhs has to be ASTVariableExpr or ASTWordDeref (or ASTStringDeref on =)
     
+    TODO: double check the precedence rules for binops & assignment.
+        
  */
 
   /* NOTE TWICE: There are likely going to be memory leaks from some boo-boos made in the tree construction.
