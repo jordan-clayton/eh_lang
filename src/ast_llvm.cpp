@@ -2900,8 +2900,14 @@ Value *ASTWordCase::codegen(Llctx &ctx) {
     rhs.val = bitcast_to_word(rhs.val, rhs.kind, ctx);
 
     // Create the test value.
-    Value *test = ctx.builder().CreateSub(rhs.val, s_ctx.select, "word_test");
-    test = ctx.builder().CreateICmpSGE(test, lhs.val, "icmp_word_case_ge.");
+    // This is easiest to just do a logical and of:
+    // select <= rhs.val
+    // select >= lhs.val
+    // And them together as boolean and let it be the comp.
+    Value *min = ctx.builder().CreateICmpSGE(s_ctx.select, lhs.val, "in-min");
+    Value *max = ctx.builder().CreateICmpSLE(s_ctx.select, rhs.val, "in-max");
+
+    Value *test = ctx.builder().CreateAnd(min, max, "word_test");
 
     ctx.builder().CreateCondBr(test, then, w_cmps[i]);
     ctx.builder().SetInsertPoint(w_cmps[i]);
