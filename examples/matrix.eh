@@ -30,7 +30,7 @@ main() {
   }
 
   \ Pointer arithmetic is equivalent to an array index operation:
-  \ mat[1][1] (is planned to) decays to this:
+  \ mat[1][1] decays to this:
   n = *((mat + 1) + 1);
 
   printf("n: %d, mat[1][1]: %d, n == mat[1][1]: %d*n", n, mat[1][1], n == mat[1][1]);

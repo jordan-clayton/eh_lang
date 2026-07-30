@@ -115,6 +115,10 @@ matrix: ehlang
 select: ehlang
 	$(BUILD)/ehlang -o select $(EXAMPLES)/select.eh $(STDLIB)/libeh.a
 
+.PHONY:fib 
+fib: fib 
+	$(BUILD)/ehlang -o fib $(EXAMPLES)/fib.eh $(STDLIB)/libeh.a
+
 .PHONY: run_hello
 run_hello: hello 
 	$(BUILD)/hello
