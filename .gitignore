@@ -10,6 +10,7 @@ src/lexer.h
 hello
 matrix
 select
+fib
 
 # Language server stuff
 .ccls-cache
