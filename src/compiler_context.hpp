@@ -3,6 +3,8 @@
 #include <string>
 #include <vector>
 
+// Future TODO: tack-args for warnings.
+
 // ** llvm's own OptimizationLevel enum will conflict with this one
 // so it's easiest to just call the enum something different.
 enum class OptLevel { Zero, One, Two, Three, S, Z };
@@ -20,9 +22,16 @@ class CompilerContext {
   bool m_dump_ast = false;
   // -c
   bool m_compile_only = false;
+
+  // TODO: Refactor the filtering logic from main here
+  // - Use two vectors: one for link/cc and one for compilation units.
   std::vector<std::string> m_input_files{};
   std::string m_output_file_name{};
+  // TODO: look at refactoring this to two separate size args (like clang)
+  // (Or don't if mimicking g++ interface).
   OptLevel m_optimization_level = OptLevel::Three;
+
+  std::vector<std::string> m_tack_args{};
 
 public:
   CompilerContext() = delete;
@@ -54,19 +63,29 @@ public:
   auto input_files() const & -> const std::vector<std::string> & {
     return m_input_files;
   }
+  auto tack_args() const & -> const std::vector<std::string> & {
+    return m_tack_args;
+  }
 
+  // These should be explict '\n' instead of std::endl;
+  // Apparently std::endl flushes the buffer.
   friend std::ostream &operator<<(std::ostream &out,
                                   CompilerContext const &ctx) {
-    out << "init_success: " << ctx.init_success() << std::endl;
-    out << "emit_asm: " << ctx.emit_asm() << std::endl;
-    out << "emit_llvm: " << ctx.emit_llvm() << std::endl;
-    out << "dump_ast: " << ctx.dump_ast() << std::endl;
-    out << "compile_only: " << ctx.compile_only() << std::endl;
-    out << "optimization_level: " << ctx.optimization_level() << std::endl;
-    out << "output_file_name: " << ctx.output_file_name_view() << std::endl;
+    out << "init_success: " << ctx.init_success() << '\n';
+    out << "emit_asm: " << ctx.emit_asm() << '\n';
+    out << "emit_llvm: " << ctx.emit_llvm() << '\n';
+    out << "dump_ast: " << ctx.dump_ast() << '\n';
+    out << "compile_only: " << ctx.compile_only() << '\n';
+    out << "optimization_level: " << ctx.optimization_level() << '\n';
+    out << "output_file_name: " << ctx.output_file_name_view() << '\n';
     out << "input_files: ";
     for (auto file : ctx.input_files()) {
       out << file << "  ";
+    }
+    out << "\n";
+    out << "tack_args: ";
+    for (auto arg : ctx.tack_args()) {
+      out << arg << " ";
     }
     return out;
   }

@@ -36,6 +36,7 @@ static std::string escape_quotes(const std::string &arg) {
 // Full disclosure: this was output from a clanker.
 // I don't use Windows and have -zero- clue how to
 // properly spawn a windows subprocess.
+// --Treat this as scaffolding.
 int link_program(CompilerContext const &ctx,
                  const std::vector<fs::path> &object_files) {
 
@@ -63,6 +64,11 @@ int link_program(CompilerContext const &ctx,
   // Since libeh.a currently relies on libffi for a small subset of functions
   // it needs to have -lffi tacked onto cmd.
   cmd << tack_ffi;
+
+  // Append the remaining tack-args to the cmd string.
+  for (auto arg : ctx.tack_args()) {
+    cmd << escape_quotes(arg);
+  }
 
   auto cmd_str = cmd.str();
   // I'm not sure whether the null byte is needed here, or if str.data() is fine
@@ -96,9 +102,7 @@ int link_program(CompilerContext const &ctx,
 
 extern char **environ;
 
-// TODO: look into this a bit further --> I think this is how to run a
-// subprocess via C++, but I'm not sure. It's been a while since I've done any
-// direct interfacing with POSIX stuff in C--I'm too spoiled by Rust :(
+// TODO: this needs to handle arbitrary tack-args.
 int link_program(CompilerContext const &ctx,
                  const std::vector<fs::path> &object_files) {
 
@@ -107,9 +111,14 @@ int link_program(CompilerContext const &ctx,
   if (object_files.empty())
     return -1;
 
+  // Get a const ref to the tack_args.
+  auto &tack_args = ctx.tack_args();
+
   std::vector<char *> argv;
-  // cc + -o + filename + -lffi + nullptr (at the end) + object files.
-  argv.reserve(5 + object_files.size());
+  // cc + -o + filename + -lffi + nullptr (at the end) + object files +
+  // tack_args.
+  argv.reserve(5 + object_files.size() + tack_args.size());
+
   argv.push_back(const_cast<char *>(proc));
   auto outfile_name = ctx.output_file_name();
 
@@ -130,9 +139,14 @@ int link_program(CompilerContext const &ctx,
   // Hopefully this can be removed soonish:
   // libeh.a builds a dynamic call to printf using libffi.
   // Nothing else does, at the moment,
-  // and if that's the case (and Ehprintf) get implemented in Eh (or C).
-  // then this can get removed.
+  // and if that's the case (and Ehprintf) get implemented in Eh (or C without
+  // libffi). then this can get removed.
   argv.push_back(const_cast<char *>(tack_ffi));
+
+  // Append the remaining tack args to the cmd buffer.
+  for (auto &arg : tack_args) {
+    argv.push_back(const_cast<char *>(arg.c_str()));
+  }
 
   argv.push_back(nullptr);
 

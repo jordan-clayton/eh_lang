@@ -27,6 +27,9 @@ std::ostream &operator<<(std::ostream &out, OptLevel const &level) {
   return out;
 }
 
+// TODO: additional tack-args
+// -> this needs to handle arbitrary CC tack-args for the linker for linking
+//    with libraries such as math.
 CompilerContext::CompilerContext(int argc, char **argv) {
 
   // If there's nothing provided at all, we have an initialization failure.
@@ -75,11 +78,23 @@ CompilerContext::CompilerContext(int argc, char **argv) {
 
     } else if (arg == "-c") {
       m_compile_only = true;
+
+      // A bootleg "starts_with".
+      // This may be more cleanly expressed in another way, but for now it's
+      // fine.
+      //
+      // If anything is tack-prefixed, it's assumed to be an arbitrary tack-arg
+      // for the linker, (or -fPIC), e.g. -lfm, etc.
+      //
+      // ** libffi is already automatically linked in due to its use in Eh's
+      // printf.
+    } else if (arg.size() > 1 && arg[0] == '-') {
+      m_tack_args.push_back(std::move(arg));
     }
     // Otherwise, it's a filename, and it should be appended to the files
     // vector.
     else {
-      m_input_files.emplace_back(argv[i]);
+      m_input_files.emplace_back(std::move(arg));
     }
   }
 
