@@ -1,10 +1,10 @@
 # Some tricky-sticky bits about the language that need extra care:
 
-## Short-circuit evaluation:
-- This has yet to be implemented correctly
-- The current binop implementation uses eager-evaluation to cut-down on assumed combinatorial explosion
-- I am hard-pressed to believe it's as complicated as I'm thinking it is
-- This needs to be refactored ASAP, as .Equal's behavior predicates on short-circuiting.
+## Warnings/Errors/DWARF:
+- Debug symbols are TODO.
+- Errors/warnings in-general require major cleanup.
+- Expect that some form of de-mangling/symbol substitution is implemented to reduce confusion.
+
 
 ## Twit(...) inline assembly:
 - This is planed, and is still TODO.

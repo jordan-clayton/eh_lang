@@ -12,6 +12,15 @@ matrix
 select
 fib
 
+# Assembly files
+*.s
+
+# LLVM IR
+*.ll
+
+# AST Dumps
+*.ast
+
 # Language server stuff
 .ccls-cache
 .ccls-cache/*

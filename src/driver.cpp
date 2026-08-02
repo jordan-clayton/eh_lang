@@ -244,11 +244,68 @@ bool BinExporter::finalize() {
   return true;
 }
 
-// -> this needs to be constructed
+// NOTE: this cannot be fully implemented until method overloading is added
+// to the AST -> print_node().
 bool TreeDumper::finalize() { assert(false && "TODO: implement tree export."); }
-bool AsmExporter::finalize() { assert(false && "TODO: implement asm export."); }
+
+// NOTE: see above -- most of this code is identical to the BinExporter
+// -> They can probably be either combined into one class,
+// -> or the export can be factored out into a single method.
+bool AsmExporter::finalize() {
+  // The module already has a target machine and data layout before codegen
+  // time. So there's no need to set that up again.
+
+  std::error_code ec;
+
+  // I'm not sure what sys::fs::OF_None is for--TODO: look this up.
+  auto dest = raw_fd_ostream(m_out_path.string(), ec, sys::fs::OF_None);
+
+  // If there's an error code -- return from the function.
+  // TODO: centralize the error reporting to happen at a single site.
+  if (ec) {
+    errs() << "Could not open file: " << m_out_path.string()
+           << " Error: " << ec.message() << "\n";
+    return false;
+  }
+
+  // Afaik this is the "modern" AssemblyFile and target machine o_files (asm)
+  // inherit from this.
+  // **CGFT_AssemblyFile is (might be?) deprecated.
+  auto file_type = CodeGenFileType::AssemblyFile;
+
+  // Emitting a binary requires the legacy passmanager.
+  legacy::PassManager pass;
+
+  if (m_ir.target_machine_raw()->addPassesToEmitFile(pass, dest, nullptr,
+                                                     file_type)) {
+    errs() << "The TargetMachine can't emit a file of this type.\n";
+    return false;
+  }
+
+  // legacy::PassManager::run returns true if any of the passes modify the
+  // module. At this time I am unsure whether that is a problem (lol).
+  // --but that's something that can be accounted for if a change indicates a
+  // problem.
+  pass.run(m_ir.mod());
+  dest.flush();
+  return true;
+}
 bool LlExporter::finalize() {
-  assert(false && "TODO: implement llvm ll export.");
+  std::error_code ec;
+  // I'm not sure what sys::fs::OF_None is for--TODO: look this up.
+  auto dest = raw_fd_ostream(m_out_path.string(), ec, sys::fs::OF_None);
+
+  // If there's an error code -- return from the function.
+  // TODO: centralize the error reporting to happen at a single site.
+  if (ec) {
+    errs() << "Could not open file: " << m_out_path.string()
+           << " Error: " << ec.message() << "\n";
+    return false;
+  }
+
+  //  Print out the ll file
+  m_ir.mod().print(dest, nullptr);
+  return true;
 }
 
 bool LlvmFinalizer::finalize() {

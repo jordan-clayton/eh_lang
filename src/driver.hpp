@@ -302,6 +302,10 @@ public:
   }
   bool finalize();
 };
+
+// TODO: add a Finalizer class for emitting bitcode once
+// CompilerContext has been tweaked to accommodate -c -emit-llvm
+
 class LlExporter {
   bool m_ready = false;
   LlvmIr m_ir;
