@@ -47,6 +47,7 @@ public:
   // - (I'm lukewarm on visitors as a pattern; I think it's perfectly cromulent
   //    to do it procedurally by methods and functions);
   virtual void print_node(size_t depth) = 0;
+  virtual void print_node(size_t depth, std::ostream &out) = 0;
 };
 
 // (Basically anything that's an rvalue is an expr).
@@ -95,6 +96,7 @@ public:
   LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   auto name() const & -> const std::string & { return m_name; }
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 // VARIABLES:
@@ -122,6 +124,7 @@ public:
 
   LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 class ASTGlobalIdentifier : public ASTExpr {
@@ -135,6 +138,7 @@ public:
   // value.
   LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 class ASTGlobalArray : public ASTStatement {
@@ -163,6 +167,7 @@ public:
     m_initial_values.push_back(std::move(value));
   }
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 class ASTGlobalString : public ASTStatement {
@@ -186,6 +191,7 @@ public:
   auto name() const & -> const std::string & { return m_name; }
   auto size() const & -> const size_t & { return m_size; }
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 // The only use for this class (as of this moment)
@@ -204,6 +210,7 @@ public:
     m_exprs.push_back(std::move(expr));
   }
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 // This is a load for an auto/extern variable
@@ -224,6 +231,7 @@ public:
   LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
   auto name() const & -> const std::string & { return m_name; }
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 // I think it's probably fine to just switch internally on the operation.
@@ -265,6 +273,7 @@ public:
   LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
   auto op() const & -> const Binop & { return m_op; }
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 // Pre/postinc -> perhaps these may be best handled as separate AST nodes...
@@ -278,6 +287,7 @@ public:
   LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
   auto op() const & -> const Unop & { return m_op; }
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 // NOTE TO SELF: remember to retain tables during codegen.
@@ -302,6 +312,7 @@ public:
   LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
   LLVMValue *address(LlvmCodegenCtx &llc_ctx);
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 // This does not have the commutativity semantics of a Word Deref
@@ -329,6 +340,7 @@ public:
   LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
   LLVMValue *address(LlvmCodegenCtx &llc_ctx);
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 // Enum for Increment/Decrement
@@ -354,6 +366,7 @@ public:
   LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
   auto inc_type() const & -> const IncrementType & { return m_inc_type; }
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 class ASTPostIncDec : public ASTExpr {
@@ -367,6 +380,7 @@ public:
   LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
   auto inc_type() const & -> const IncrementType & { return m_inc_type; }
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 // This is going to need some care, see implementation_notes.txt
@@ -395,6 +409,7 @@ public:
     m_args.push_back(std::move(arg));
   }
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 // NOTE: all arithmetic is signed, but like in B, numbers are just words.
@@ -410,6 +425,7 @@ public:
     return static_cast<std::ptrdiff_t>(m_val);
   }
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 class ASTByte : public ASTExpr {
@@ -420,6 +436,7 @@ public:
   LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
   auto value() const & -> const uint8_t & { return m_byte; }
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 // TODO: look into how to use llvm's builder api to implement a data section
@@ -442,6 +459,7 @@ public:
   LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
   auto value() const & -> const std::string & { return m_value; }
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 // This is for holding input/output operands.
 class ASTTwitOp : public ASTExpr {
@@ -456,6 +474,7 @@ public:
         m_identifier{std::move(identifier)} {}
   LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 class ASTTernary : public ASTExpr {
@@ -469,6 +488,7 @@ public:
         m_then{std::move(then_expr)}, m_else{std::move(else_expr)} {}
   LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 // STATEMENTS (var declarations, control flow, etc).
@@ -492,6 +512,7 @@ public:
     m_names.push_back(std::move(var));
   }
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 class ASTExtern : public ASTStatement {
@@ -502,6 +523,7 @@ public:
       : ASTStatement{ASTType::ASTExtern}, m_names{std::move(names)} {}
   LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 // This is for variable initialization -> i.e. alloca
@@ -518,6 +540,7 @@ public:
 
   auto name() const & -> const std::string & { return m_name; }
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 // These are for AutoVars only
@@ -540,6 +563,7 @@ public:
   auto name() const & -> const std::string & { return m_name; }
   auto size() const & -> const size_t & { return m_size; }
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 class ASTStringVariable : public ASTStatement {
@@ -557,6 +581,7 @@ public:
   auto name() const & -> const std::string & { return m_name; }
   auto size() const & -> const size_t & { return m_size; }
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 class ASTGoto : public ASTStatement {
@@ -571,6 +596,7 @@ public:
   LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   auto label() const & -> const std::string & { return m_label; }
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 class ASTLabel : public ASTStatement {
   std::string m_name;
@@ -587,6 +613,7 @@ public:
   LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   auto name() const & -> const std::string & { return m_name; }
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 // NOTE: retval should probably return nullptr (0) if it's a void function.
@@ -602,6 +629,7 @@ public:
       : ASTStatement{ASTType::ASTReturn}, m_retval{std::move(retval)} {}
   LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 class ASTIf : public ASTStatement {
@@ -615,6 +643,7 @@ public:
         m_then{std::move(then_block)}, m_else{std::move(else_block)} {}
   LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 class ASTFor : public ASTStatement {
@@ -633,6 +662,7 @@ public:
   {}
   LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 class ASTWhile : public ASTStatement {
   std::unique_ptr<ASTExpr> m_cond;
@@ -644,6 +674,7 @@ public:
         m_body{std::move(body)} {};
   LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 class ASTRepeat : public ASTStatement {
@@ -654,6 +685,7 @@ public:
       : ASTStatement{ASTType::ASTRepeat}, m_body{std::move(body)} {}
   LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 enum class LoopControl { Break, Continue };
@@ -667,6 +699,7 @@ public:
   LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   auto control_type() const & -> const LoopControl & { return m_control; }
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 class ASTDefaultCase : public ASTStatement {
@@ -683,6 +716,7 @@ public:
     return block;
   }
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 // TODO: think about how this should actually be implemented
@@ -729,6 +763,7 @@ public:
         m_cases{std::move(cases)} {}
   LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 // The relational ops can probably just be tokens -> switch accordingly.
@@ -782,6 +817,7 @@ public:
   auto holds_default() const & -> const bool & { return m_holds_default; }
   auto holds_default() & -> bool & { return m_holds_default; }
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 // Since the cases here -have- to be constant strings,
@@ -812,6 +848,7 @@ public:
         m_cases{std::move(cases)} {}
   LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 class ASTStringCase : public ASTStatement {
@@ -855,6 +892,7 @@ public:
 
   LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 class ASTTwit : public ASTStatement {
@@ -876,6 +914,7 @@ public:
         m_clob_regs{std::move(clob_regs)} {}
   LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 enum class InterruptDelta { Enable, Disable };
@@ -889,6 +928,7 @@ public:
   LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   auto control_type() const & -> const InterruptDelta & { return m_delta; }
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 // NOTE: An ASTProgram is effectively a giant block of statements.
@@ -908,6 +948,7 @@ public:
     m_statements.push_back(std::move(statement));
   }
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 class ASTNop : public ASTStatement {
@@ -915,6 +956,7 @@ public:
   ASTNop() : ASTStatement{ASTType::ASTNop} {}
   LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };
 
 // This -may- get removed if it can be.
@@ -927,4 +969,5 @@ public:
   }
   LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   virtual void print_node(size_t depth) override;
+  virtual void print_node(size_t depth, std::ostream &) override;
 };

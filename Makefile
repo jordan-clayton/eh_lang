@@ -134,5 +134,5 @@ $(TMP):
 # NOTE: clean is going to also nuke OBJDIR, since it's in build.
 .PHONY: clean
 clean:
-	rm -rf *.o *.a *.out $(SRC)/parser.cpp $(SRC)/parser.hpp $(SRC)/lexer.cpp $(SRC)/parser.output $(BUILD) $(TMP)
+	rm -rf *.o *.a *.out *.ll *.bc *.ast *.s $(SRC)/parser.cpp $(SRC)/parser.hpp $(SRC)/lexer.cpp $(SRC)/parser.output $(BUILD) $(TMP)
 

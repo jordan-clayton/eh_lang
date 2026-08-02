@@ -7,6 +7,7 @@
 #pragma GCC diagnostic ignored "-Wpedantic"
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #pragma GCC diagnostic ignored "-Wshadow"
+#include <llvm/Bitcode/BitcodeWriter.h>
 #include <llvm/IR/LegacyPassManager.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/Passes/PassBuilder.h>
@@ -16,6 +17,12 @@
 // -it needs to be hooked up with PassInstrumentationCallbacks.
 // #include <llvm/Passes/StandardInstrumentations.h>
 #pragma GCC diagnostic pop
+
+// Using this for bad files
+// Not sure how much additional fs information is needed to be useful when
+// dumping the ast.
+#include <cerrno>
+#include <fstream>
 
 // This is highly unlikely to remain.
 #define FILE_ERROR -128
@@ -199,11 +206,6 @@ bool LlvmOptimizerDriver::optimize() {
   return m_optimized;
 }
 
-// TODO: these should all assert m_ready
-// --> it's an error to call finalize before m_ready is set--i.e. malformed
-// construction.
-// --> m_ready gets set when the Object constructor is called with ir and a
-// path.
 bool BinExporter::finalize() {
   // The module already has a target machine and data layout before codegen
   // time. So there's no need to set that up again.
@@ -246,7 +248,30 @@ bool BinExporter::finalize() {
 
 // NOTE: this cannot be fully implemented until method overloading is added
 // to the AST -> print_node().
-bool TreeDumper::finalize() { assert(false && "TODO: implement tree export."); }
+bool TreeDumper::finalize() {
+
+  // TODO: figure out -what- to do here.
+  // -> it's a lot of work to implement an error class -just- for an error code.
+  // errno is POSIX only, so it's not the most portable
+  // std::error_code ec;
+
+  // I'm not sure what sys::fs::OF_None is for--TODO: look this up.
+  std::ofstream dest(m_out_path);
+
+  // If there's an error code -- return from the function.
+  // TODO: centralize the error reporting to happen at a single site.
+  if (!dest.is_open()) {
+    // -> I probably -shouldn't- be using llvm's errs() sink, but
+    // for now it's fine.
+    errs() << "Could not open file: " << m_out_path.string()
+           << " Error: " << std::strerror(errno) << "\n";
+    return false;
+  }
+
+  // Otherwise, just dump the tree.
+  m_ast->print_node(0, dest);
+  return true;
+}
 
 // NOTE: see above -- most of this code is identical to the BinExporter
 // -> They can probably be either combined into one class,
@@ -290,6 +315,7 @@ bool AsmExporter::finalize() {
   dest.flush();
   return true;
 }
+
 bool LlExporter::finalize() {
   std::error_code ec;
   // I'm not sure what sys::fs::OF_None is for--TODO: look this up.
@@ -308,7 +334,29 @@ bool LlExporter::finalize() {
   return true;
 }
 
+bool BitcodeExporter::finalize() {
+  std::error_code ec;
+  // I'm not sure what sys::fs::OF_None is for--TODO: look this up.
+  auto dest = raw_fd_ostream(m_out_path.string(), ec, sys::fs::OF_None);
+
+  // If there's an error code -- return from the function.
+  // TODO: centralize the error reporting to happen at a single site.
+  if (ec) {
+    errs() << "Could not open file: " << m_out_path.string()
+           << " Error: " << ec.message() << "\n";
+    return false;
+  }
+
+  // Emit the llvm bytecode.
+  WriteBitcodeToFile(m_ir.mod(), dest);
+  return true;
+}
+
 bool LlvmFinalizer::finalize() {
   auto finalizer = [](auto &f) { return f.finalize(); };
   return std::visit(finalizer, m_finalizer);
+}
+
+LlvmResult LlvmFinalizer::extract_result() && {
+  assert(false && "TODO: implement extract_result");
 }

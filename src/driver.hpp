@@ -28,6 +28,9 @@ namespace yy {
 class Parser;
 } // namespace yy
 
+// *** TODO: move to an errors.hpp with the errors namespace.
+//     These can be generic "CompilationSuccess/Error/Result".
+//
 // I don't know where to put this yet.
 // --> it could be factored into a templated result monad
 //
@@ -270,7 +273,6 @@ public:
 // --That's fine for now, but really difficult to manage.
 // --> TODO: come back to this and clean up.
 class BinExporter {
-  bool m_ready = false;
   LlvmIr m_ir;
   fs::path m_out_path;
 
@@ -279,7 +281,6 @@ public:
   BinExporter(LlvmIr ir, fs::path out_path)
       : m_ir{std::move(ir)}, m_out_path{std::move(out_path)} {
     m_out_path.replace_extension("o");
-    m_ready = true;
   }
 
   bool finalize();
@@ -288,7 +289,6 @@ public:
 // *** This isn't part of the finalizer.
 // *** The tree needs to be dumped before consuming and generating IR.
 class TreeDumper {
-  bool m_ready = false;
   std::unique_ptr<ASTStatement> m_ast;
   fs::path m_out_path;
 
@@ -298,16 +298,11 @@ public:
       : m_ast{std::move(ast)}, m_out_path{std::move(out_path)} {
     // TODO: check what llvm uses for it's ast-dump.
     m_out_path.replace_extension("ast");
-    m_ready = true;
   }
   bool finalize();
 };
 
-// TODO: add a Finalizer class for emitting bitcode once
-// CompilerContext has been tweaked to accommodate -c -emit-llvm
-
 class LlExporter {
-  bool m_ready = false;
   LlvmIr m_ir;
   fs::path m_out_path;
 
@@ -316,13 +311,26 @@ public:
   LlExporter(LlvmIr ir, fs::path out_path)
       : m_ir{std::move(ir)}, m_out_path{std::move(out_path)} {
     m_out_path.replace_extension("ll");
-    m_ready = true;
+  }
+  bool finalize();
+};
+
+// TODO: add this to the std::variant once the CompilerContext has been
+// refactored. -c -emit-llvm combo is how to emit llvm bitcode.
+
+class BitcodeExporter {
+  LlvmIr m_ir;
+  fs::path m_out_path;
+
+  BitcodeExporter() = delete;
+  BitcodeExporter(LlvmIr ir, fs::path out_path)
+      : m_ir{std::move(ir)}, m_out_path{std::move(out_path)} {
+    m_out_path.replace_extension("bc");
   }
   bool finalize();
 };
 
 class AsmExporter {
-  bool m_ready = false;
   LlvmIr m_ir;
   fs::path m_out_path;
 
@@ -331,12 +339,23 @@ public:
   AsmExporter(LlvmIr ir, fs::path out_path)
       : m_ir{std::move(ir)}, m_out_path{std::move(out_path)} {
     m_out_path.replace_extension("s");
-    m_ready = true;
   }
 
   bool finalize();
 };
 
+// *** TODO: if none of the classes in the std::variant union
+//     actually meaningfully return true/false based on
+//     the emission itself (and not file issues),
+//     swap the signature to void
+//     -OR-
+//
+//     ** We have Rust at home <3.
+//     have the LlvmFinalizer return the Result class based
+//     on the path taken in variant::finalize();
+//
+//
+//
 // Sum-type wrapper for Finalizing classes.
 // -> because I am not keen on using another pointer for this.
 // **concepts would be nice, but I believe they're in C++23.
@@ -350,7 +369,7 @@ public:
   LlvmFinalizer(AsmExporter a) : m_finalizer{std::move(a)} {}
   bool finalize();
   // TODO: add these methods on each of the classes in the variant.
-  // Then implement a visitor.
+  // Then implement here using std::visit.
   LlvmResult extract_result() &&;
   LlvmResult extract_result() & = delete;
 };

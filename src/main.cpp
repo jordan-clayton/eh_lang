@@ -236,7 +236,7 @@ void process_file(CompilerContext const &ctx, const fs::path &file) {
     auto td = TreeDumper(std::move(program), std::move(o_file));
 
     // This should, instead just return the result.
-    if (td.finalize()) {
+    if (!td.finalize()) {
       std::cerr << "Could not dump tree." << std::endl;
     }
     return;
