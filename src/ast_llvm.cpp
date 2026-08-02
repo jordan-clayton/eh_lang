@@ -20,10 +20,6 @@
 // Token definitions for Binop/Unop are already included in ast.hpp
 // --they're in ops.hpp if they need to be referenced.
 
-// TODO: look at removing BytePointer from ExprKind
-// if someone supplies a byte-pointer to a binop, the correct thing to
-// do by the language is to offset it in words anyway.
-//
 // Function/Foreign/Word/String are all just pointer.
 // The byte-name{n} operator is the only way to get byte ptr arithmetic.
 
@@ -70,25 +66,6 @@ Type *get_libc_int_type(Llctx &ctx) {
   // -- most machines running this are going to have 32-bit integers.
   return Type::getInt32Ty(ctx.ctx());
 }
-
-// The binop_expr function gets arbitrarily large and very difficult to
-// reason about (without types, anyway :< ).
-//
-// These 4 binop "shape" functions try and mitigate some of the complexity
-// by pre-arranging all possible permutations into canonical "shapes"
-LLVMExprCodegen binop_shape_1(Binop op, LLVMExprCodegen lhs,
-                              LLVMExprCodegen rhs, Llctx &ctx,
-                              bool swap = false);
-
-LLVMExprCodegen binop_shape_2(Binop op, LLVMExprCodegen lhs,
-                              LLVMExprCodegen rhs, Llctx &ctx,
-                              bool swap = false);
-LLVMExprCodegen binop_shape_3(Binop op, LLVMExprCodegen lhs,
-                              LLVMExprCodegen rhs, Llctx &ctx,
-                              bool swap = false);
-LLVMExprCodegen binop_shape_4(Binop op, LLVMExprCodegen lhs,
-                              LLVMExprCodegen rhs, Llctx &ctx,
-                              bool swap = false);
 
 // The name conflict resolution isn't really specified and I cannot find a
 // lot which would clarify how to implement this.
@@ -604,7 +581,6 @@ static LLVMExprCodegen binop_aug_assign(Binop op, ASTExpr &lhs, ASTExpr &rhs,
   return ret;
 }
 
-// LLVMExprCodegen is just a pointer and an enum -> take in by value
 static LLVMExprCodegen expr_relational(Binop op, Type *lhs_type,
                                        LLVMExprCodegen lhs, LLVMExprCodegen rhs,
                                        Llctx &ctx) {
@@ -779,9 +755,8 @@ static LLVMExprCodegen expr_arithmetic(Binop op, Type *lhs_type,
   return ret;
 }
 
-// TODO: test code before nuking other binop_expr/"shape" functions.
-static LLVMExprCodegen binop_expr_2(Binop op, ASTExpr &lhs, ASTExpr &rhs,
-                                    Llctx &ctx) {
+static LLVMExprCodegen binop_expr(Binop op, ASTExpr &lhs, ASTExpr &rhs,
+                                  Llctx &ctx) {
   // This is required for short-circuiting.
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
   assert(parent_fn && "A ternary can only be inside a function.");
@@ -952,7 +927,6 @@ static LLVMExprCodegen binop_expr_2(Binop op, ASTExpr &lhs, ASTExpr &rhs,
     }
 
     // The lhs of the pair is the base pointer.
-    Type *gep_stride;
     LLVMExprCodegen ptr;
     if (ptr_expr.first == l_eval.val) {
       ptr = l_eval;
@@ -960,11 +934,12 @@ static LLVMExprCodegen binop_expr_2(Binop op, ASTExpr &lhs, ASTExpr &rhs,
       ptr = r_eval;
     }
 
-    // Get the stride for the GEP computation.
-    gep_stride = (ptr.kind == ExprKind::BytePointer) ? byte_type : word_type;
     // Create GEP.
+    // --> Per the semantics of the language, all pointer arithmetic moves the
+    // address by a word.
+    // --> i.e. you can't have a byte-stride.
     ret.kind = ptr.kind;
-    ret.val = ctx.builder().CreateInBoundsGEP(gep_stride, ptr_expr.first,
+    ret.val = ctx.builder().CreateInBoundsGEP(word_type, ptr_expr.first,
                                               ptr_expr.second);
     return ret;
   }
@@ -980,7 +955,6 @@ static LLVMExprCodegen binop_expr_2(Binop op, ASTExpr &lhs, ASTExpr &rhs,
     }
 
     // The lhs of the pair is the base pointer.
-    Type *gep_stride;
     LLVMExprCodegen ptr;
     bool negate_res = false;
     if (ptr_expr.first == l_eval.val) {
@@ -990,15 +964,13 @@ static LLVMExprCodegen binop_expr_2(Binop op, ASTExpr &lhs, ASTExpr &rhs,
       negate_res = true;
     }
 
-    // Get the stride for the GEP computation.
-    gep_stride = (ptr.kind == ExprKind::BytePointer) ? byte_type : word_type;
-
     // Negate the index of the rhs.
     ptr_expr.second = ctx.builder().CreateNeg(ptr_expr.second);
 
     // Create GEP.
+    // See above re: no byte-stride
     ret.kind = ptr.kind;
-    ret.val = ctx.builder().CreateInBoundsGEP(gep_stride, ptr_expr.first,
+    ret.val = ctx.builder().CreateInBoundsGEP(word_type, ptr_expr.first,
                                               ptr_expr.second);
 
     // If we have to negate the result:
@@ -1028,422 +1000,6 @@ static LLVMExprCodegen binop_expr_2(Binop op, ASTExpr &lhs, ASTExpr &rhs,
   default:
     assert(false && "Assignment operator sent to binop_expr.");
   }
-}
-
-// This needs rethinking
-// --> if the op is going to short-circuit,
-// --> the rhs cannot be evaluated until later.
-static LLVMExprCodegen binop_expr(Binop op, ASTExpr &lhs, ASTExpr &rhs,
-                                  Llctx &ctx) {
-  auto word_type = get_word_type(ctx);
-  // Eval LHS,
-  // Eval RHS,
-  // Handle Lhs.kind != rhs.kind (ptr vs byte vs word).
-  // (pointer should -probably- clobber.)
-  // ->> pointer op pointer => perform op.
-  // ->> byte op byte => perform op.
-  // ---
-  // ** assert these 3 shapes if there needs to be a swap.
-  // ->> word op byte (or vice versa) => zext byte and perform op.
-  // ->> word op pointer (or vice versa) => +- => GEP, otherwise IntToPtr &
-  // perform op.
-  //     -> byte pointer arithmetic needs to be byte arithmetic.
-  // ->> byte op pointer => zext byte, follow word op pointer.
-
-  // Easiest would be to swap lhs/rhs to avoid a combinatorial explosion,
-  // since this happens to do arithmetic/logic/relational operators.
-  //
-  // See each shape function for impl.
-
-  auto l_eval = lhs.codegen(ctx);
-
-  auto r_eval = rhs.codegen(ctx);
-  assert(l_eval.kind != ExprKind::Unknown &&
-         "use-before-declare l_eval in binop.");
-
-  assert(r_eval.kind != ExprKind::Unknown &&
-         "use-before-declare r_eval in binop.");
-
-  // Handle foreign: -treat as word-
-  if (l_eval.kind == ExprKind::Foreign) {
-    l_eval.kind = ExprKind::Word;
-    l_eval.val = ctx.builder().CreateLoad(word_type, l_eval.val);
-  }
-
-  if (r_eval.kind == ExprKind::Foreign) {
-    r_eval.kind = ExprKind::Word;
-    r_eval.val = ctx.builder().CreateLoad(word_type, r_eval.val);
-  }
-
-  if (l_eval.kind != r_eval.kind && !both_pointers(l_eval.kind, r_eval.kind)) {
-    LLVMExprCodegen tmp;
-    bool swap = false;
-
-    // If the lhs is ptr
-    if (is_pointer(l_eval.kind)) {
-      tmp = l_eval;
-      l_eval = r_eval;
-      r_eval = tmp;
-
-      // At least 1 swap took place.
-      swap = true;
-    }
-    // If there's a pointer, it's on rhs.
-    // If the rhs is a word, swap it to the lhs.
-    if (r_eval.kind == ExprKind::Word) {
-      tmp = r_eval;
-      r_eval = l_eval;
-      l_eval = tmp;
-      assert(
-          !swap &&
-          "Multiple swaps in binop_expr shaping when rhs expected to be ptr.");
-    }
-
-    bool a1 = l_eval.kind == ExprKind::Word && r_eval.kind == ExprKind::Byte;
-    bool a2 = l_eval.kind == ExprKind::Word && is_pointer(r_eval.kind);
-    bool a3 = l_eval.kind == ExprKind::Byte && is_pointer(r_eval.kind);
-    assert((a1 || a2 || a3) && "Expr swap shapes don't hold after swapping.");
-    assert((a1 ^ a2 ^ a3) && "Shapes aren't mutually exclusive as assumed.");
-    if (a1)
-      return binop_shape_2(op, l_eval, r_eval, ctx, swap);
-    if (a2)
-      return binop_shape_3(op, l_eval, r_eval, ctx, swap);
-    if (a3)
-      return binop_shape_4(op, l_eval, r_eval, ctx, swap);
-
-    assert(false && "Unreachable: one of 4 binop shapes has to be true.");
-  } else {
-    return binop_shape_1(op, l_eval, r_eval, ctx);
-  }
-}
-
-// For the most part this is "correct"
-// and the CFG for the RHS short circuit behavior in
-// L-and is correct
-// -> it's just an unfortunate annoyance that the RHS mustn't be evaluated
-//    until -right- at the binop.
-//
-// --> this should probably become -the- binop function and instead call out to
-//     the other "shape" functions to handle the pointer-byte pointer-word,
-//     byte-word "shapes"
-LLVMExprCodegen binop_shape_1(Binop op, LLVMExprCodegen lhs,
-                              LLVMExprCodegen rhs, Llctx &ctx, bool swap) {
-
-  // This is required for short-circuiting.
-  auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
-  assert(parent_fn && "A ternary can only be inside a function.");
-
-  auto word_type = get_word_type(ctx);
-  // This type may not actually get used.
-  Type *type;
-  bool is_ptr = false;
-  if (is_pointer(lhs.kind)) {
-    is_ptr = true;
-    type = PointerType::get(ctx.ctx(), 0);
-  } else if (lhs.kind == ExprKind::Byte) {
-    type = Type::getInt8Ty(ctx.ctx());
-  } else {
-    // This -has- to be true, or I've got another bug.
-    assert(lhs.kind == ExprKind::Word &&
-           "Invalid ExprKind fallthrough into shape_1.");
-    type = get_word_type(ctx);
-  }
-
-  // No casting should be required, the type is known,
-  // and both halves are already evaluated, so their .val member
-  // should be expected to be it's IR for the binop.
-
-  // Create a gigantic branch table to return the correct evaluation.
-  LLVMExprCodegen ret;
-  ret.kind = (is_pointer(lhs.kind)) ? ExprKind::Pointer : lhs.kind;
-
-  // If there was a swap, swap back to recover the expr semantics.
-  if (swap) {
-    LLVMExprCodegen tmp;
-    tmp = lhs;
-    lhs = rhs;
-    rhs = tmp;
-  }
-
-  // Assign ret.val in the switch block.
-  switch (op) {
-  case Binop::Lor: {
-    // lhs -> lhs.val, neq zero
-    // rhs -> rhs.val, neq zero
-    // return  lhs bit-or RHS
-    // -> I -think- this is correct.
-    auto zero = Constant::getNullValue(type);
-    lhs.val = ctx.builder().CreateICmpNE(lhs.val, zero, "to-bool");
-    rhs.val = ctx.builder().CreateICmpNE(rhs.val, zero, "to-bool");
-
-    // This is i1, so it needs to be Extended back.
-    ret.val = ctx.builder().CreateOr(lhs.val, rhs.val);
-    ret.val = ctx.builder().CreateZExt(ret.val, word_type);
-    if (is_ptr) {
-      // --This should be opaque pointer type.
-      ret.val = ctx.builder().CreateIntToPtr(ret.val, type);
-    }
-    break;
-  }
-  case Binop::Land: {
-    // lhs -> lhs.val, neq zero
-    // rhs -> rhs.val, neq zero
-    // return  lhs bit-AND RHS
-    auto zero = Constant::getNullValue(type);
-    auto else_bb = BasicBlock::Create(ctx.ctx(), "else_bb", parent_fn);
-    auto merge = BasicBlock::Create(ctx.ctx(), "merge", parent_fn);
-
-    // LHS evaluation happens in current block.
-    auto left_expr = ctx.builder().GetInsertBlock();
-    // This is the LHS of the phi node.
-    // It should already be the type it needs to be
-    lhs.val = ctx.builder().CreateICmpNE(lhs.val, zero, "to-bool");
-
-    // This needs to short circuit --> if the lhs is 0,
-    // this skips the rhs evaluation.
-    auto bool_zer = Constant::getNullValue(Type::getInt1Ty(ctx.ctx()));
-    auto sh_circ =
-        ctx.builder().CreateICmpEQ(lhs.val, bool_zer, "lhs-short-circuit");
-
-    // Compare based on sh_circ.
-    ctx.builder().CreateCondBr(sh_circ, merge, else_bb);
-    // Swap to writing in the else block.
-    ctx.builder().SetInsertPoint(else_bb);
-    rhs.val = ctx.builder().CreateICmpNE(rhs.val, zero, "to-bool");
-    // Create the RHS of a PHI node.
-    auto binop_ret = ctx.builder().CreateAnd(lhs.val, rhs.val);
-    // Unconditionally branch to merge.
-    ctx.builder().CreateBr(merge);
-
-    // Start writing the merge block for the phi node.
-    ctx.builder().SetInsertPoint(merge);
-    // Set up a PHI node.
-    // -> to make it easier have it come in as i1
-    auto b_type = Type::getInt1Ty(ctx.ctx());
-    auto phi = ctx.builder().CreatePHI(b_type, 2, "L-and-sc");
-
-    // These come in as -boolean-
-    phi->addIncoming(lhs.val, left_expr);
-    phi->addIncoming(binop_ret, else_bb);
-
-    // Set return to be the phi node.
-    // ZExt it back to the word size.
-    ret.val = ctx.builder().CreateZExt(phi, word_type);
-    if (is_ptr) {
-      ret.val = ctx.builder().CreateIntToPtr(ret.val, type);
-    }
-
-    break;
-  }
-
-  case Binop::Eq: {
-    // This returns i1, so this needs to be sign extended
-    // and potentially bitcast.
-    ret.val = ctx.builder().CreateICmpEQ(lhs.val, rhs.val);
-    ret.val = ctx.builder().CreateZExt(ret.val, word_type);
-    if (is_ptr) {
-      // -- This is expected to be opaque ptr type.
-      ret.val = ctx.builder().CreateIntToPtr(ret.val, type);
-    }
-    break;
-  }
-
-  case Binop::Neq: {
-    // This returns i1, so this needs to be sign extended
-    // and potentially bitcast.
-    ret.val = ctx.builder().CreateICmpNE(lhs.val, rhs.val);
-    ret.val = ctx.builder().CreateZExt(ret.val, word_type);
-    if (is_ptr) {
-      // -- This is expected to be opaque ptr type.
-      ret.val = ctx.builder().CreateIntToPtr(ret.val, type);
-    }
-    break;
-  }
-
-  case Binop::Gt: {
-    // This returns i1, so this needs to be sign extended
-    // and potentially bitcast.
-    ret.val = ctx.builder().CreateICmpSGT(lhs.val, rhs.val);
-    ret.val = ctx.builder().CreateZExt(ret.val, word_type);
-    if (is_ptr) {
-      // -- This is expected to be opaque ptr type.
-      ret.val = ctx.builder().CreateIntToPtr(ret.val, type);
-    }
-    break;
-  }
-
-  case Binop::GtEq: {
-    // This returns i1, so this needs to be sign extended
-    // and potentially bitcast.
-    ret.val = ctx.builder().CreateICmpSGE(lhs.val, rhs.val);
-    ret.val = ctx.builder().CreateZExt(ret.val, word_type);
-    if (is_ptr) {
-      // -- This is expected to be opaque ptr type.
-      ret.val = ctx.builder().CreateIntToPtr(ret.val, type);
-    }
-    break;
-  }
-
-  case Binop::Lt: {
-    // This returns i1, so this needs to be sign extended
-    // and potentially bitcast.
-    ret.val = ctx.builder().CreateICmpSLT(lhs.val, rhs.val);
-    ret.val = ctx.builder().CreateZExt(ret.val, word_type);
-    if (is_ptr) {
-      // -- This is expected to be opaque ptr type.
-      ret.val = ctx.builder().CreateIntToPtr(ret.val, type);
-    }
-    break;
-  }
-
-  case Binop::LtEq: {
-    // This returns i1, so this needs to be sign extended
-    // and potentially bitcast.
-    ret.val = ctx.builder().CreateICmpSLE(lhs.val, rhs.val);
-    ret.val = ctx.builder().CreateZExt(ret.val, word_type);
-    if (is_ptr) {
-      // -- This is expected to be opaque ptr type.
-      ret.val = ctx.builder().CreateIntToPtr(ret.val, type);
-    }
-    break;
-  }
-
-  case Binop::Plus: {
-    ret.val = ctx.builder().CreateAdd(lhs.val, rhs.val);
-    break;
-  }
-
-  case Binop::Minus: {
-    ret.val = ctx.builder().CreateSub(lhs.val, rhs.val);
-    break;
-  }
-
-  case Binop::Mul: {
-    ret.val = ctx.builder().CreateMul(lhs.val, rhs.val);
-    break;
-  }
-
-  case Binop::Div: {
-    ret.val = ctx.builder().CreateSDiv(lhs.val, rhs.val);
-    break;
-  }
-  case Binop::Mod: {
-    ret.val = ctx.builder().CreateSRem(lhs.val, rhs.val);
-    break;
-  }
-
-  case Binop::Lshift: {
-    ret.val = ctx.builder().CreateShl(lhs.val, rhs.val);
-    break;
-  }
-
-  case Binop::Rshift: {
-    ret.val = ctx.builder().CreateLShr(lhs.val, rhs.val);
-    break;
-  }
-
-  case Binop::Bitand: {
-    ret.val = ctx.builder().CreateAnd(lhs.val, rhs.val);
-    break;
-  }
-
-  case Binop::Bitor: {
-    ret.val = ctx.builder().CreateOr(lhs.val, rhs.val);
-    break;
-  }
-
-  case Binop::Xor: {
-    ret.val = ctx.builder().CreateXor(lhs.val, rhs.val);
-    break;
-  }
-  default:
-    assert(false && "Assignment binop operator sent to binop_shape_1");
-  }
-
-  return ret;
-}
-
-// Shape 2: word op byte
-// --> Zext byte and call binop_shape_1.
-LLVMExprCodegen binop_shape_2(Binop op, LLVMExprCodegen lhs,
-                              LLVMExprCodegen rhs, Llctx &ctx, bool swap) {
-
-  // This is more of a sanity debugging assert.
-  // This -should- not be possible.
-  assert(rhs.kind == ExprKind::Byte && "Non-byte rhs sent to binop_shape_2");
-  assert(lhs.kind == ExprKind::Word && "Non-Word lhs sent to binop_shape_2");
-
-  // Zext the rhs into word.
-  rhs.kind = ExprKind::Word;
-  rhs.val = ctx.builder().CreateZExt(rhs.val, get_word_type(ctx));
-  // Call shape 1; the rest of the logic is the same.
-  return binop_shape_1(op, lhs, rhs, ctx, swap);
-}
-
-// Shape 3: word op pointer
-// --> For +/-, this should return GEP, and "promote" the expression to
-// pointer.
-// ** NOTE: return here to fix things once pointers/arrays are separated.
-//
-// --> For the remaining operations:
-//     I'm not sure if pointer should clobber here, because the expression
-//     doesn't really make a whole lot of sense:
-//     - what does: 20 * &arr  mean?
-//     - what does: &arr <= 20 or 20 >= &arr mean?
-//     - It seems the most logical to treat as word and propagate the
-//     problem
-//       upward.
-LLVMExprCodegen binop_shape_3(Binop op, LLVMExprCodegen lhs,
-                              LLVMExprCodegen rhs, Llctx &ctx, bool swap) {
-
-  // This is more of a sanity debugging assert.
-  // This -should- not be possible.
-  assert(is_pointer(rhs.kind) && "Non-pointer rhs sent to binop_shape_3");
-  assert(lhs.kind == ExprKind::Word && "Non-Word lhs sent to binop_shape_3");
-
-  LLVMExprCodegen ret;
-  // Handle +/- -> GEP
-  Type *gep_stride = (rhs.kind == ExprKind::BytePointer)
-                         ? Type::getInt8Ty(ctx.ctx())
-                         : get_word_type(ctx);
-
-  // Handle pointer-arithmetic case.
-  if (op == Binop::Plus) {
-    ret.kind = ExprKind::Pointer;
-    ret.val = ctx.builder().CreateInBoundsGEP(gep_stride, rhs.val, lhs.val);
-    return ret;
-  } else if (op == Binop::Minus) {
-    ret.kind = ExprKind::Pointer;
-    // Negate lhs for the subtraction.
-    lhs.val = ctx.builder().CreateNeg(lhs.val);
-    ret.val = ctx.builder().CreateInBoundsGEP(gep_stride, rhs.val, lhs.val);
-    return ret;
-  }
-
-  // The rest of the operands are the same as shape 1 if the remaining
-  // expr binops are to be treated as "word"
-
-  // Call PtrToInt on rhs.
-  rhs.val = ctx.builder().CreatePtrToInt(rhs.val, get_word_type(ctx));
-  // Propagate to shape 1
-  // --> if the swap needs to happen, it'll get swapped in shape 1
-  return binop_shape_1(op, lhs, rhs, ctx, swap);
-}
-
-// Shape 4: byte op pointer
-// --> zext byte and call binop_shape_3
-LLVMExprCodegen binop_shape_4(Binop op, LLVMExprCodegen lhs,
-                              LLVMExprCodegen rhs, Llctx &ctx, bool swap) {
-  // This is more of a sanity debugging assert.
-  // This -should- not be possible.
-  assert(is_pointer(rhs.kind) && "Non-pointer rhs sent to binop_shape_4");
-  assert(lhs.kind == ExprKind::Byte && "Non-Byte lhs sent to binop_shape_4");
-
-  // Zext the lhs into word.
-  lhs.kind = ExprKind::Word;
-  lhs.val = ctx.builder().CreateZExt(lhs.val, get_word_type(ctx));
-  // Call shape 3: the rest of the logic is the same.
-  return binop_shape_3(op, lhs, rhs, ctx, swap);
 }
 
 // ------------- MAIN ---------------------------------
@@ -1955,7 +1511,7 @@ LLVMExprCodegen ASTBinop::codegen(Llctx &ctx) {
   case BinopCategory::Expr:
     // TODO: swap this back to binop_expr once testing done and other
     // binop-functions removed.
-    return binop_expr_2(m_op, *m_lhs.get(), *m_rhs.get(), ctx);
+    return binop_expr(m_op, *m_lhs.get(), *m_rhs.get(), ctx);
   default:
     assert(false && "Unreachable case in binop codegen.");
   }
