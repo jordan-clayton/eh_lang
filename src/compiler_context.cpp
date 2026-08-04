@@ -55,6 +55,17 @@ CompilerContext::CompilerContext(int argc, char **argv) {
       m_optimization_level = OptLevel::S;
     } else if (arg == "-Oz") {
       m_optimization_level = OptLevel::Z;
+    } else if (arg == "--version") {
+      // This is just going to break out of argument parsing.
+      // --If the --version flag is supplied, it's assumed that's the only thing
+      //   that needs to happen.
+      m_print_version = true;
+      break;
+    } else if (arg == "--help") {
+      // As with --version, this will just stop parsing
+      // args and assume that's the desired behavior.
+      m_print_help = true;
+      break;
     } else if (arg == "-emit-llvm") {
       m_emit_llvm = true;
     } else if (arg == "-dump-ast") {
@@ -105,4 +116,7 @@ CompilerContext::CompilerContext(int argc, char **argv) {
   // ignored.
   m_init_success &= (m_emit_llvm ^ m_emit_asm ^ m_dump_ast) ||
                     (!m_emit_llvm && !m_emit_asm && !m_dump_ast);
+
+  // If we're just printing the version/help, then nothing else is required.
+  m_init_success |= m_print_version || m_print_help;
 }

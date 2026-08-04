@@ -1,4 +1,5 @@
 #include "ast.hpp"
+#include "cli_common.hpp"
 #include "compiler_context.hpp"
 #include "driver.hpp"
 #include "link.hpp"
@@ -11,10 +12,6 @@
 #define TODO(X) assert(false && "TODO: " X);
 
 namespace fs = std::filesystem;
-
-static const auto VERSION = "0.0.1";
-
-void print_help();
 
 // Decide whether to encapsulate these within a Compiler class.
 // Or, move processing functions over to driver.cpp
@@ -36,6 +33,16 @@ int main(int argc, char **argv) {
   if (!c_ctx.init_success()) {
     print_help();
     return 1;
+  }
+
+  if (c_ctx.print_help()) {
+    print_help();
+    return 0;
+  }
+
+  if (c_ctx.print_version()) {
+    print_version();
+    return 0;
   }
 
   // Dump the compiler context to make sure things get set properly.
@@ -151,11 +158,6 @@ int main(int argc, char **argv) {
   // -> send the ofiles off to the linker and make a prayer
   // (This feeds everything off to cc to handle all the linking)
   return link_program(c_ctx, o_files);
-}
-
-void print_help() {
-  std::cout << "HELLO WORLD" << std::endl;
-  assert(false && "TODO: implement print-help message");
 }
 
 // TODO: make this function return LlvmResult

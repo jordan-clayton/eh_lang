@@ -23,6 +23,8 @@ class CompilerContext {
   // -c
   bool m_compile_only = false;
 
+  bool m_print_version = false;
+  bool m_print_help = false;
   // TODO: Refactor the filtering logic from main here
   // - Use two vectors: one for link/cc and one for compilation units.
   std::vector<std::string> m_input_files{};
@@ -45,6 +47,8 @@ public:
   auto emit_llvm() const & -> const bool & { return m_emit_llvm; }
   auto dump_ast() const & -> const bool & { return m_dump_ast; }
   auto compile_only() const & -> const bool & { return m_compile_only; }
+  auto print_version() const & -> const bool & { return m_print_version; }
+  auto print_help() const & -> const bool & { return m_print_help; }
 
   auto optimization_level() const & -> const OptLevel & {
     return m_optimization_level;
