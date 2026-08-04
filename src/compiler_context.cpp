@@ -27,9 +27,6 @@ std::ostream &operator<<(std::ostream &out, OptLevel const &level) {
   return out;
 }
 
-// TODO: additional tack-args
-// -> this needs to handle arbitrary CC tack-args for the linker for linking
-//    with libraries such as math.
 CompilerContext::CompilerContext(int argc, char **argv) {
 
   // If there's nothing provided at all, we have an initialization failure.
@@ -101,9 +98,11 @@ CompilerContext::CompilerContext(int argc, char **argv) {
   // The initialization is considered successfull if there's at least one input
   // file.
   m_init_success = !m_input_files.empty();
-  // --and-- there's only one of: emit assembly/emit_asm/dump_tree/compile_only
+  // --and-- there's only one of: emit_llvm/emit_asm/dump_tree
   // if they're set.
-  m_init_success &=
-      (m_emit_llvm ^ m_emit_asm ^ m_dump_ast ^ m_compile_only) ||
-      (!m_emit_llvm && !m_emit_asm && !m_dump_ast && !m_compile_only);
+  // -- compile_only + emit_llvm is the way to set "emit bytecode"
+  // -- If compile_only is set with emit_asm/dump_ast it's just going to be
+  // ignored.
+  m_init_success &= (m_emit_llvm ^ m_emit_asm ^ m_dump_ast) ||
+                    (!m_emit_llvm && !m_emit_asm && !m_dump_ast);
 }

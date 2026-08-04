@@ -322,6 +322,7 @@ class BitcodeExporter {
   LlvmIr m_ir;
   fs::path m_out_path;
 
+public:
   BitcodeExporter() = delete;
   BitcodeExporter(LlvmIr ir, fs::path out_path)
       : m_ir{std::move(ir)}, m_out_path{std::move(out_path)} {
@@ -361,12 +362,14 @@ public:
 // **concepts would be nice, but I believe they're in C++23.
 // It doesn't really matter.
 class LlvmFinalizer {
-  std::variant<BinExporter, LlExporter, AsmExporter> m_finalizer;
+  std::variant<BinExporter, LlExporter, AsmExporter, BitcodeExporter>
+      m_finalizer;
 
 public:
   LlvmFinalizer(BinExporter b) : m_finalizer{std::move(b)} {}
   LlvmFinalizer(LlExporter l) : m_finalizer{std::move(l)} {}
   LlvmFinalizer(AsmExporter a) : m_finalizer{std::move(a)} {}
+  LlvmFinalizer(BitcodeExporter b) : m_finalizer{std::move(b)} {}
   bool finalize();
   // TODO: add these methods on each of the classes in the variant.
   // Then implement here using std::visit.

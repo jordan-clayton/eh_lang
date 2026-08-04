@@ -16,19 +16,27 @@
 - Some of this may not be able to be fully accurate on byte-addressable hardware without significant rewrite.
   -(i.e. a completely modelled, abstract machine addressing scheme that only operates in indices/offsets)
 
+- Arrays of pointers will only be treated as pointers if they're on the lhs of an index operation.
+  - Something like this will have incorrect pointer arithmetic: eg *(arr[i] + 1)
+
 - I hesitate to adopt Eh's (and B's) memory-cell model with word-only addressing in full:
   - It will result in -much- slower code 
   - every memory operation require a pointer value load + a full set of routines to compute the byte offset properly
   - Significant index/tracking overhead will need to be added to the compiler (eww).
+  - *it still wouldn't solve the "array-of-function-pointer" problem.
 
   - I don't actually know whether autovar pointers could be re-assigned to other addresses
     (but that seems like a bad thing to allow).
 
 ### The current plan:
+- Introduce compiler directives to explicitly cast a word to a pointer/scalar.
+  - .Ptr(...) .Wrd(...)
+  - For arrays of function pointers, this is necessary to alert the compiler whether to do pointer arithmetic.
+
 - Separate stack arrays from arbitrary "pointers" and do implicit pointer promotion
   for certain operations (e.g. assign an address/pointer to an autovar).
 
-- Promoted pointers remain interpreted as "pointers" until re-assigned a scalar.
+- Promoted pointers remain interpreted as "pointers" until re-assigned a scalar or explicitly cast.
 
 - This will incur some overhead to check for pointer promotions during branching:
   - Any branch with a pointer-promotion is assumed to imply that the autovar is intended to be used as a pointer.

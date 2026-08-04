@@ -80,6 +80,8 @@ int main(int argc, char **argv) {
     // If there's a gcc/llvm format specification and the specification is
     // implemented, then it should use the same extension.
     ext = "ast";
+  } else if (c_ctx.compile_only() && c_ctx.emit_llvm()) {
+    ext = "bc";
   } else if (c_ctx.emit_llvm()) {
     // ** llvm's bytecode can be emitted with -c -emit-llvm
     // Add this to the compiler context and handle here.
@@ -88,6 +90,7 @@ int main(int argc, char **argv) {
   } else if (c_ctx.emit_asm()) {
     ext = "s";
   }
+
   // In the future, this should be run in parallel, but for now it's fine.
   // (and flex/bison need to be dealt with to handle rentrant/threading)
   for (auto file : c_ctx.input_files()) {
@@ -277,7 +280,10 @@ void process_file(CompilerContext const &ctx, const fs::path &file) {
   llvm_ir = std::move(opt_driver).extract_ir();
 
   LlvmFinalizer fin = [&]() {
-    if (ctx.emit_llvm()) {
+    if (ctx.compile_only() && ctx.emit_llvm()) {
+      auto bc = BitcodeExporter(std::move(llvm_ir), std::move(o_file));
+      return LlvmFinalizer(std::move(bc));
+    } else if (ctx.emit_llvm()) {
       auto ll = LlExporter(std::move(llvm_ir), std::move(o_file));
       return LlvmFinalizer(std::move(ll));
     } else if (ctx.emit_asm()) {
