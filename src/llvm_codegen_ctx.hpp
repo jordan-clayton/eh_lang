@@ -25,6 +25,16 @@
 #include <string>
 #include <unordered_map>
 
+// This may no longer be necessary with all the llvm imported.
+// TODO: look at doing an LLVM precompiled header with -everything-
+// and just bring that single include in. (might chop down on compile times).
+
+// TODO: pre-get the type pointers for word, byte, and pointer types at
+// construction time.
+//
+// ** Add an optional LlvmDebugCtx
+// (std::optional or pointer) based on whether -g is set.
+
 namespace llvm {
 class Value;
 class Function;
@@ -218,9 +228,13 @@ class LlvmCodegenCtx {
   bool m_has_main = false;
 
 public:
-  // TODO: this will eventually need to be refactored to take in the
-  // CompilerContext.
-  // --The target machine has to get set in here.
+  // TODO: either take in the compiler context with an index,
+  // or:
+  // - Take in filename as a path
+  // - Take in a boolean for "generate debug"
+  // ** if generate_debug, set a flag in the LlvmCodegenCtx
+  // ** if MacOs, warn Dwarf version 2 only.
+  // ** construct an optional LlvmDebugCtx
   LlvmCodegenCtx(const std::string &filename) {
     m_ctx = std::make_unique<LLVMCtx>();
     m_module = std::make_unique<LLVMMod>(filename, *m_ctx);

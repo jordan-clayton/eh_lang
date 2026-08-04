@@ -7,24 +7,21 @@
 #include <string>
 #include <vector>
 
-// TODO: move the comment yapping to ast.cpp so that the header is easier to
-// read;
-// TODO-TWICE: just delete most of the yapping and replace with proper
-// documentation.
+// TODO: move the relevant yapping somewhere else, otherwise
+// delete and document properly.
+//
+// TODO: add a SourceLocation pair struct as a member
+//       to each AST node.
+//       ** take SourceLoc in as a parameter for the
+//          base class.
+//       ** add methods to expose location data
+//       ** add  method to expose address of SourceLocation
+//       ** (or expose a void "visiting" method in
+//           AST that takes in LlCtx/LlvmDebugCtx to do it.)
+//
+// TODO: add AST nodes for Pointer/Word casting, once
+//       arrays and pointers are separated in the codegen.
 
-// TODO: until the implementation is known to be correct and can compile
-// a correctly written eh_program, the codegen should
-// explicitly assert invariants littered through these class definitions.
-// Most errors -should- be correctly caught during parsing,
-// and if this is demonstrated to be true, then the assertions can be removed.
-
-// NOTE: for codegen -> if storing token literals (likely a good idea for
-// binops/relational ops) Include "parser.hpp"
-// After bison generates the parser, the token-integer mappings will be
-// generated and accessible.
-
-// Pass in the context so that the main function can be looked up
-// for a direct call.
 bool generate_main_entry_point(LlvmCodegenCtx &llc_ctx);
 
 class AST {
@@ -38,14 +35,10 @@ public:
   virtual ~AST() {}
 
   auto type() const & -> const ASTType & { return m_ast_type; }
-  // TODO: llvm codegen stuff.
-  // This could be done by visitor, but since this is exclusively for codegen,
-  // I think it suffices to have a concrete interface method for codegen.
-  // If it at some point becomes desirable to have an Eh interpreter,
-  //  refactor this AST to the visitor pattern or add an evaluate virtual
-  //  method.
-  // - (I'm lukewarm on visitors as a pattern; I think it's perfectly cromulent
-  //    to do it procedurally by methods and functions);
+
+  // ** The codegen signature diverges between
+  //    ASTExpr and ASTStatement.
+  // ** Implementations are in ast_llvm.cpp
   virtual void print_node(size_t depth) = 0;
   virtual void print_node(size_t depth, std::ostream &out) = 0;
 };
@@ -307,8 +300,8 @@ class ASTWordDeref : public ASTExpr {
 
 public:
   ASTWordDeref(std::unique_ptr<ASTExpr> lhs, std::unique_ptr<ASTExpr> rhs)
-      : ASTExpr{ASTType::ASTWordDeref}, m_lhs{std::move(lhs)},
-        m_rhs{std::move(rhs)} {}
+      : ASTExpr{ASTType::ASTWordDeref}, m_lhs{std::move(lhs)}, m_rhs{std::move(
+                                                                   rhs)} {}
   LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
   LLVMValue *address(LlvmCodegenCtx &llc_ctx);
   virtual void print_node(size_t depth) override;
@@ -604,8 +597,8 @@ class ASTLabel : public ASTStatement {
 
 public:
   ASTLabel(const std::string &name, std::unique_ptr<ASTStatement> block)
-      : ASTStatement{ASTType::ASTLabel}, m_name{name},
-        m_block{std::move(block)} {}
+      : ASTStatement{ASTType::ASTLabel}, m_name{name}, m_block{
+                                                           std::move(block)} {}
   explicit ASTLabel(const std::string &&name,
                     std::unique_ptr<ASTStatement> block)
       : ASTStatement{ASTType::ASTLabel}, m_name{std::move(name)},
@@ -656,8 +649,8 @@ public:
   ASTFor(std::unique_ptr<ASTExpr> start, std::unique_ptr<ASTExpr> test,
          std::unique_ptr<ASTExpr> step, std::unique_ptr<ASTStatement> body)
       : ASTStatement{ASTType::ASTFor}, m_start{std::move(start)},
-        m_test{std::move(test)}, m_step{std::move(step)},
-        m_body{std::move(body)}
+        m_test{std::move(test)}, m_step{std::move(step)}, m_body{std::move(
+                                                              body)}
 
   {}
   LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
@@ -809,9 +802,8 @@ public:
             std::move(min), std::move(max)});
   }
 
-  auto cmps() const & -> const
-      std::vector<std::pair<std::unique_ptr<ASTExpr>, std::unique_ptr<ASTExpr>>>
-          & {
+  auto cmps() const & -> const std::vector<
+      std::pair<std::unique_ptr<ASTExpr>, std::unique_ptr<ASTExpr>>> & {
     return m_cmps;
   }
   auto holds_default() const & -> const bool & { return m_holds_default; }
@@ -862,8 +854,8 @@ public:
   // Further cases can be added for fallthrough cases.
   ASTStringCase(std::unique_ptr<ASTExpr> cmp,
                 std::unique_ptr<ASTStatement> block)
-      : ASTStatement{ASTType::ASTStringCase}, m_cmps{},
-        m_block{std::move(block)} {
+      : ASTStatement{ASTType::ASTStringCase}, m_cmps{}, m_block{
+                                                            std::move(block)} {
     m_cmps.push_back(std::move(cmp));
   }
 
@@ -941,8 +933,8 @@ public:
   ASTStatementList()
       : ASTStatement{ASTType::ASTStatementList}, m_statements{} {}
   ASTStatementList(std::vector<std::unique_ptr<ASTStatement>> statements)
-      : ASTStatement{ASTType::ASTStatementList},
-        m_statements{std::move(statements)} {}
+      : ASTStatement{ASTType::ASTStatementList}, m_statements{
+                                                     std::move(statements)} {}
   LLVMValue *codegen(LlvmCodegenCtx &llc_ctx) override;
   void add_statement(std::unique_ptr<ASTStatement> statement) {
     m_statements.push_back(std::move(statement));

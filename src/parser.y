@@ -66,17 +66,12 @@
     -> lhs has to be ASTVariableExpr or ASTWordDeref (or ASTStringDeref on =)
     
     TODO: double check the precedence rules for binops & assignment.
+
+    TODO: add location info into the AST once AST classes have been updated.
+
+    TODO: update the parsing code blocks for twit_ops.
         
  */
-
-  /* NOTE TWICE: There are likely going to be memory leaks from some boo-boos made in the tree construction.
-     -- check for call sites with unique_ptr::release() -> these should be .get() if just dereferencing,
-        or move-dereferencing (since unique_ptr can't be copied).
-    
-     *****
-     -- Only call unique_ptr::release() when it's being passed into a constructor for another unique pointer.
-  */
-
 
 
   /* NONTERMINALS */
@@ -1712,9 +1707,13 @@ bool valid_word_case_list(const std::vector<std::unique_ptr<ASTStatement>>& case
 }
  /* NOTE: Location isn't particularly useful--> I believe it's just the current character in the stream?
     TODO: look into how bison's location class actually stores internal lexing/parsing points to try and print out something better.
+    ** loc.begin.line -> line start
+    ** loc.end.line -> line end
+    ** loc.begin.column -> column start
+    ** loc.end.column -> column end
  */
 void yy::Parser::error(const yy::location& l, const std::string& m) {
-  std::cerr << l << ": " << m << std::endl;
+  std::cerr << "Line: " << loc.begin.line << " Col: " << loc.begin.column << "Error: " << m << std::endl;
 }
   /* TODO: refactor this once name-mangling is fully implemented.
      It needs to catch the -exact- .Nargs/.Args name, so if it's done in lexing
