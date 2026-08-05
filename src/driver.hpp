@@ -136,7 +136,7 @@ public:
 
   void add_module(std::unique_ptr<ASTStatement> mod) {
     if (!m_ast) {
-      m_ast = std::make_unique<ASTStatementList>(ASTStatementList());
+      m_ast = std::make_unique<ASTStatementList>(ASTStatementList({0, 0}));
     }
     m_ast->add_statement(std::move(mod));
   }

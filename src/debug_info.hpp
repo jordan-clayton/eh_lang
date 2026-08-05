@@ -7,6 +7,7 @@
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Module.h>
 #pragma GCC diagnostic pop
+#include <cassert>
 #include <filesystem>
 #include <memory>
 
@@ -35,6 +36,17 @@ using LLVMMod = llvm::Module;
 struct SourceLocation {
   size_t line;
   size_t col;
+  SourceLocation(size_t li, size_t co) : line{li}, col{co} {}
+
+  // Line/column come in from bison/flex as signed.
+  SourceLocation(int li, int co) {
+    // The line/column should never be negative unless I've set something weird.
+    // --(i.e. -1 as a sentinel or similar).
+    assert(li >= 0 && "Negative line number.");
+    assert(co >= 0 && "Negative column number.");
+    line = static_cast<size_t>(li);
+    col = static_cast<size_t>(co);
+  }
 };
 
 namespace llvm_dwarf {
@@ -44,7 +56,7 @@ class LlvmDebugCtx {
   DIType *m_word_type;
   DIType *m_ptr_type;
   DIType *m_byte_type;
-  std::vector<DIScope *> m_lexical_blocks{};
+  DIScope *m_current_scope;
 
 public:
   LlvmDebugCtx() = delete;
@@ -56,5 +68,7 @@ public:
   // modern-er c++
   // -> just use a raw pointer.
   void emit_location(const SourceLocation *loc, LLVMBuilder &builder);
+  void push_fn_scope(DIScope *scope) { m_current_scope = scope; }
+  void pop_fn_scope() { m_current_scope = nullptr; }
 };
 } // namespace llvm_dwarf

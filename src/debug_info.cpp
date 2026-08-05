@@ -48,12 +48,9 @@ void LlvmDebugCtx::emit_location(const SourceLocation *loc,
     return;
   }
 
-  DIScope *scope;
-  if (m_lexical_blocks.empty()) {
-    scope = m_cu;
-  } else {
-    scope = m_lexical_blocks.back();
-  }
+  // Since the only two scopes in this language are fn and global,
+  // there isn't a need for a stack.
+  DIScope *scope = (m_current_scope) ? m_current_scope : m_cu;
 
   builder.SetCurrentDebugLocation(
       DILocation::get(scope->getContext(), loc->line, loc->col, scope));

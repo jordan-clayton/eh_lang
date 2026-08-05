@@ -51,9 +51,9 @@
 %code 
 {
   /* Define yylex: must have the same signature in lexer.l  */
-  yy::Parser::symbol_type yylex(void *yyscanner, yy::location& loc, ParserDriver& driver);
+  yy::Parser::symbol_type yylex(void *yyscanner, yy::location &loc, ParserDriver &driver);
   bool valid_word_case_list(const std::vector<std::unique_ptr<ASTStatement>>& cases);
-  std::unique_ptr<ASTExpr> check_swap_args_nargs(std::unique_ptr<ASTExpr> id, std::vector<std::unique_ptr<ASTExpr>> params); 
+  std::unique_ptr<ASTExpr> check_swap_args_nargs(std::unique_ptr<ASTExpr> id, std::vector<std::unique_ptr<ASTExpr>> params, yy::location &loc); 
 }
 
  /* NOTE: I think it -should- be possible to handle the manifests (macros)
@@ -244,7 +244,7 @@ program : module {
             ASTSTatementList is the only node known thus far to
             encounter this issue and is -incredibly annoying-.
          */
-          auto mod = ASTStatementList();
+          auto mod = ASTStatementList({loc.begin.line, loc.begin.column});
           mod.add_statement(std::move($1));
           $$ = std::make_unique<ASTStatementList>(std::move(mod));
         }
@@ -263,7 +263,7 @@ module : external {
        ;
 
 external : identifier initial_value SEMI {
-           auto node = ASTGlobalNumber(std::move($1), std::move($2));
+           auto node = ASTGlobalNumber(std::move($1), std::move($2), {loc.begin.line, loc.begin.column});
            $$ = std::make_unique<ASTGlobalNumber>(std::move(node));
          }
          | identifier LCURLY external_size RCURLY initial_string SEMI {
@@ -282,7 +282,7 @@ external : identifier initial_value SEMI {
               nor if the string is null.
               The maximum of the two is the size of the global string.
             */
-           auto node = ASTGlobalString(std::move($1), init_size, std::move($5));
+           auto node = ASTGlobalString(std::move($1), init_size, std::move($5), {loc.begin.line, loc.begin.column});
            $$ = std::make_unique<ASTGlobalString>(std::move(node));
          }
          | identifier LLARRY external_size RLARRY initial_list SEMI {
@@ -299,7 +299,7 @@ external : identifier initial_value SEMI {
            /* It doesn't matter whether the initial size is null or not,
               nor if the list is null.
             */
-           auto node = ASTGlobalArray(std::move($1), init_size, std::move($5));
+           auto node = ASTGlobalArray(std::move($1), init_size, std::move($5), {loc.begin.line, loc.begin.column});
            $$ = std::make_unique<ASTGlobalArray>(std::move(node));
          }
          ;
@@ -308,7 +308,7 @@ external_size : {/* Null -> in global-scope, null is to be treated as 0.
                     A 0-size array/string will just take the maximum of either 1 or
                     vector size.
                  */
-                  $$ = std::make_unique<ASTNumber>(ASTNumber(0));
+                  $$ = std::make_unique<ASTNumber>(ASTNumber(0, {loc.begin.line, loc.begin.column}));
               }
               | numeric { /* This resolves to ASTNumber */
                 $$ = std::move($1);
@@ -316,14 +316,14 @@ external_size : {/* Null -> in global-scope, null is to be treated as 0.
               ;
 
 initial_value : { /* Null -> this resoves to ASTNumber with value 0 */
-                  $$ = std::make_unique<ASTNumber>(ASTNumber(0));
+                  $$ = std::make_unique<ASTNumber>(ASTNumber(0, {loc.begin.line, loc.begin.column}));
               }
               | numeric { /* This resolves to ASTNumber, which has already parsed.*/
                 $$ = std::move($1);
               }
               | identifier { 
                 /* This -becomes- ASTVariableExpr */
-                auto var = ASTVariableExpr(std::move($1));
+                auto var = ASTVariableExpr(std::move($1), {loc.begin.line, loc.begin.column});
                 $$ = std::make_unique<ASTVariableExpr>(std::move(var));
               }
               ;
@@ -374,23 +374,15 @@ list_element : numeric { $$ = std::move($1); }
                   pointer value.
                   
                */
-                auto id = ASTGlobalIdentifier(std::move($1));
+                auto id = ASTGlobalIdentifier(std::move($1), {loc.begin.line, loc.begin.column});
                $$ = std::make_unique<ASTGlobalIdentifier>(std::move(id)); 
                }
              | string_constant {
                $$ = std::move($1);
              }
-              /* [ list ]  -> This probably needs to be an AST Node :( 
-                 It -may- be able to be represented by something in the
-                 current AST, but an explicit ASTExprList is probably better.
-
-                 Or all list elements are vectors of ASTExpr...
-                 But it's a lot easier to do multi-dimensional arrays
-                 in this language using an ASTExprList or similar.
-              */
              | LLARRY list RLARRY { 
                /* Matrices/nested lists */ 
-               auto exp_list = ASTExprList(std::move($2));
+               auto exp_list = ASTExprList(std::move($2), {loc.begin.line, loc.begin.column});
                $$ = std::make_unique<ASTExprList>(std::move(exp_list));
              }
              ;
@@ -402,7 +394,7 @@ function : identifier LMOE param_list RMOE statement {
            */
            std::vector<std::string> args{};
            if ($3.size() > 1 || ($3.size() == 1 && $3[0] != "?")) args = std::move($3);
-           auto fn_def = ASTFnDefn(std::move($1), args, std::move($5));
+           auto fn_def = ASTFnDefn(std::move($1), args, std::move($5), {loc.begin.line, loc.begin.column});
            $$ = std::make_unique<ASTFnDefn>(std::move(fn_def));
         }
         ;
@@ -467,7 +459,7 @@ statement : simple_statement SEMI {
           | identifier COLON statement { 
             /* For GOTO.  
                This has to return ASTLabel */
-            auto label = ASTLabel(std::move($1), std::move($3));
+            auto label = ASTLabel(std::move($1), std::move($3), {loc.begin.line, loc.begin.column});
           }
           | SEMI { 
             /* The empty statement is a valid statement. */
@@ -476,14 +468,14 @@ statement : simple_statement SEMI {
                In codegen, this is going to show up as an
                idempotent operation--eg. 0 xor 0
             */
-            auto nop = ASTNop{}; 
+            auto nop = ASTNop{{loc.begin.line, loc.begin.column}}; 
             $$ = std::make_unique<ASTNop>(std::move(nop));
           }
           ;
 statement_list : statement {
                  std::vector<std::unique_ptr<ASTStatement>> stmts{};
                  stmts.push_back(std::move($1));
-                 auto list = ASTStatementList(std::move(stmts));
+                 auto list = ASTStatementList(std::move(stmts), {loc.begin.line, loc.begin.column});
                  $$ = std::make_unique<ASTStatementList>(std::move(list));
                }
                | statement_list statement { 
@@ -519,7 +511,7 @@ simple_statement : decl_statement {
                       terminated by a semicolon,
                       is an expression-statement.
                    */
-                   auto expr_stat = ASTExpressionStatement(std::move($1));
+                   auto expr_stat = ASTExpressionStatement(std::move($1), {loc.begin.line, loc.begin.column});
                    $$ = std::make_unique<ASTExpressionStatement>(std::move(expr_stat));
                  } 
                  ;
@@ -533,7 +525,7 @@ decl_statement: auto_statement {
               ;
 
 auto_statement : AUTO auto_defns_list {
-                 auto autodecl = ASTAuto(std::move($2));
+                 auto autodecl = ASTAuto(std::move($2), {loc.begin.line, loc.begin.column});
                  $$ = std::make_unique<ASTAuto>(std::move(autodecl));
               }
               ;
@@ -549,7 +541,7 @@ auto_defns_list : auto_var {
                 ;
 
 auto_var: identifier {  
-          auto var = ASTScalarVariable(std::move($1));
+          auto var = ASTScalarVariable(std::move($1), {loc.begin.line, loc.begin.column});
           $$= std::make_unique<ASTScalarVariable>(std::move(var));
         }
           /* a[size] -> a word array decl.*/
@@ -558,7 +550,7 @@ auto_var: identifier {
           assert(num -> type() == ASTType::ASTNumber && "Type Invariant violated in auto_size production.");
           ASTNumber &a_size = *static_cast<ASTNumber*>(num.get());
           size_t arr_size = a_size.value();
-          auto var = ASTArrayVariable(std::move($1), arr_size);
+          auto var = ASTArrayVariable(std::move($1), arr_size, {loc.begin.line, loc.begin.column});
           $$ = std::make_unique<ASTArrayVariable>(std::move(var));
         
         }
@@ -568,7 +560,7 @@ auto_var: identifier {
           assert(num -> type() == ASTType::ASTNumber && "Type Invariant violated in auto_size production.");
           ASTNumber &a_size = *static_cast<ASTNumber*>(num.get());
           size_t arr_size = a_size.value();
-          auto var = ASTStringVariable(std::move($1), arr_size);
+          auto var = ASTStringVariable(std::move($1), arr_size, {loc.begin.line, loc.begin.column});
           $$ = std::make_unique<ASTStringVariable>(std::move(var));
         }
         ;
@@ -587,7 +579,7 @@ auto_size: numeric {
 
 extern_statement : EXTRN extern_list {
                    
-                   auto externdecl = ASTExtern(std::move($2));
+                   auto externdecl = ASTExtern(std::move($2), {loc.begin.line, loc.begin.column});
                    $$ = std::make_unique<ASTExtern>(std::move(externdecl));
                  }
                  ;
@@ -624,7 +616,7 @@ transfer_statement : goto_statement {
                      $$ = std::move($1);
                    }
                    | break_statement {
-                     
+                     $$ = std::move($1); 
                    }
                    | return_statement {
                      
@@ -633,19 +625,19 @@ transfer_statement : goto_statement {
                    ;
 
 goto_statement : GOTO identifier { 
-                 auto go = ASTGoto(std::move($2));
+                 auto go = ASTGoto(std::move($2), {loc.begin.line, loc.begin.column});
                  $$ = std::make_unique<ASTGoto>(std::move(go));
                }
                ;
 
 next_statement : NEXT {
-                 auto next = ASTLoopControl(LoopControl::Continue);
+                 auto next = ASTLoopControl(LoopControl::Continue, {loc.begin.line, loc.begin.column});
                  $$ = std::make_unique<ASTLoopControl>(std::move(next));
                }
                ;
 
 break_statement : BREAK {
-                  auto brk = ASTLoopControl(LoopControl::Break);
+                  auto brk = ASTLoopControl(LoopControl::Break, {loc.begin.line, loc.begin.column});
                   $$ = std::make_unique<ASTLoopControl>(std::move(brk));
                 }
                 ;
@@ -658,25 +650,24 @@ break_statement : BREAK {
     */
 return_statement : RETURN {
                    /* THIS should probably return explicit null. */
-                   auto ret = ASTReturn(nullptr);
+                   auto ret = ASTReturn(nullptr, {loc.begin.line, loc.begin.column});
                    $$ = std::make_unique<ASTReturn>(std::move(ret));
                  }
                    /* return ( value )  */
                  | RETURN LMOE value RMOE {
-                   auto ret = ASTReturn(std::move($3));
+                   auto ret = ASTReturn(std::move($3), {loc.begin.line, loc.begin.column});
                    $$ = std::make_unique<ASTReturn>(std::move(ret));
                  }
                  ;
 
   /* This has to return ASTInterruptControl */
 interrupt_control_statement : ENABLE {
-                              std::cout << "Parsed enable statement!"  << std::endl;
-                              auto en = ASTInterruptControl(InterruptDelta::Enable);
+                              auto en = ASTInterruptControl(InterruptDelta::Enable, {loc.begin.line, loc.begin.column});
                               $$ = std::make_unique<ASTInterruptControl>(std::move(en));
                             }
                             | DISABLE {
                                
-                               auto en = ASTInterruptControl(InterruptDelta::Disable);
+                               auto en = ASTInterruptControl(InterruptDelta::Disable, {loc.begin.line, loc.begin.column});
                                $$ = std::make_unique<ASTInterruptControl>(std::move(en));
                             }
                             ;
@@ -703,7 +694,7 @@ twit_defn : asm_template COLON output_operands COLON input_operands COLON clobbe
                    but this can happen once this is parsing the example file again.
                 
             */
-            auto twit = ASTTwit(std::move($1), std::move($3), std::move($5), std::move($7));
+            auto twit = ASTTwit(std::move($1), std::move($3), std::move($5), std::move($7), {loc.begin.line, loc.begin.column});
             $$ = std::make_unique<ASTTwit>(std::move(twit));
           }
           ;
@@ -711,6 +702,9 @@ twit_defn : asm_template COLON output_operands COLON input_operands COLON clobbe
   /* TODO: this might actually need to be a vector of asm template strings? 
       I have to double check how llvm/gcc do their inline assembly.
       -> Or join it when the recursion ends.
+      
+      ** Come back to this once the complexity and abstraction in ASTTwit is reduced.
+         It's unnecessary
   */
 asm_template : string_constant{ 
                $$ = std::move($1);
@@ -745,8 +739,8 @@ twit_op : string_constant LMOE identifier RMOE {
              m_identifier = ASTExpr (ASTVariableExpr).
              return std::make_unique(ASTTwitOp)
           */
-          auto id = std::make_unique<ASTVariableExpr>(ASTVariableExpr(std::move($3)));
-          auto op = ASTTwitOp(std::move($1), std::move(id));
+          auto id = std::make_unique<ASTVariableExpr>(ASTVariableExpr(std::move($3), {loc.begin.line, loc.begin.column}));
+          auto op = ASTTwitOp(std::move($1), std::move(id), {loc.begin.line, loc.begin.column});
           $$ = std::make_unique<ASTTwitOp>(std::move(op));
        }
        ;
@@ -785,12 +779,12 @@ alternative_statement : if_statement {
 
 if_statement : IF LMOE value RMOE statement %prec THEN {
                /* Returns ASTIf with a null else block*/
-               auto ifstat = ASTIf(std::move($3), std::move($5), nullptr);
+               auto ifstat = ASTIf(std::move($3), std::move($5), nullptr, {loc.begin.line, loc.begin.column});
                $$ = std::make_unique<ASTIf>(std::move(ifstat));
              }
              | IF LMOE value RMOE statement ELSE statement { 
                /* Returns ASTIf with a non-null else */
-               auto ifstat = ASTIf(std::move($3), std::move($5), std::move($7));
+               auto ifstat = ASTIf(std::move($3), std::move($5), std::move($7), {loc.begin.line, loc.begin.column});
                $$ = std::make_unique<ASTIf>(std::move(ifstat));
              }
              ;
@@ -805,7 +799,7 @@ select_statement : string_select_statement {
 
 string_select_statement : SELECT LCURLY value RCURLY LCURLY string_case_list RCURLY { 
                           /* Returns unique_ptr to  ASTStringSelect*/ 
-                          auto sel = ASTStringSelect(std::move($3), std::move($6));
+                          auto sel = ASTStringSelect(std::move($3), std::move($6), {loc.begin.line, loc.begin.column});
                           $$ = std::make_unique<ASTStringSelect>(std::move(sel));
                         }
                         ;
@@ -822,7 +816,7 @@ string_case_list : string_case {
 
 string_case : named_case statement { 
               /* This returns ASTStringCase with a single-element slabel vec.*/ 
-              auto s_case = ASTStringCase(std::move($1), std::move($2));
+              auto s_case = ASTStringCase(std::move($1), std::move($2), {loc.begin.line, loc.begin.column});
               $$ = std::make_unique<ASTStringCase>(std::move(s_case));
             }
             | named_case string_case {
@@ -853,7 +847,7 @@ string_case : named_case statement {
                    and construct a string-case with holds_default set to true.
                    s_case (old) will die at the end of this scope. */
                 ASTDefaultCase dc = std::move(*static_cast<ASTDefaultCase*>(s_case.get()));
-                auto new_s_case = ASTStringCase(std::move(dc));
+                auto new_s_case = ASTStringCase(std::move(dc), {loc.begin.line, loc.begin.column});
                 new_s_case.add_case(std::move($1));
                 $$ = std::make_unique<ASTStringCase>(std::move(new_s_case));
               }
@@ -861,24 +855,16 @@ string_case : named_case statement {
             | default statement {
               
               /* Returns ASTDefault */ 
-              auto def = ASTDefaultCase(std::move($2));
+              auto def = ASTDefaultCase(std::move($2), {loc.begin.line, loc.begin.column});
               $$ = std::make_unique<ASTDefaultCase>(std::move(def));
             }
-            /* Apparently this is permissible by the grammar. 
-               NOTE: this may cause some shift-reduce problems;
-               return to this if necessary to clean up. */
             | default string_case {
               /* I think if there's more than one default, just produce an error.
                  at least for now.*/
               std::unique_ptr<ASTStatement> s_case = std::move($2);
               auto a_type = s_case -> type();
               assert((a_type == ASTType::ASTStringCase || a_type == ASTType::ASTDefaultCase) && "Type mismatch in String-Case parsing.");
-              if (a_type == ASTType::ASTDefaultCase) {
-                assert(false && "TODO: warning for multiple default cases in a row.");
-                /* I think instead this should just ignore the second one,
-                   but a warning should be emitted.
-                */
-              }
+              assert(a_type != ASTType::ASTDefaultCase && "TODO: Warning for multiple default cases in select..");
               
               /* Otherwise, we set holds_default. */
               auto sc = std::unique_ptr<ASTStringCase>(static_cast<ASTStringCase*>(s_case.release()));
@@ -898,7 +884,7 @@ word_select_statement : SELECT LMOE value RMOE LCURLY word_case_list RCURLY {
                            yy::Parser::error(loc, "Overlapping word-select ranges."); 
                            YYABORT;
                         }
-                        auto w_select = ASTWordSelect(std::move($3), std::move(w_cases));
+                        auto w_select = ASTWordSelect(std::move($3), std::move(w_cases), {loc.begin.line, loc.begin.column});
                         $$ = std::make_unique<ASTWordSelect>(std::move(w_select));
                       }
                       ;
@@ -912,13 +898,10 @@ word_case_list : word_case {
                }
                ;
 
-      /* NOTE: this may still have shift/reduce problems
-         word_comp COLON is shared.
-      */
 word_case : w_label statement { 
             auto cmp = std::vector<std::pair<std::unique_ptr<ASTExpr>, std::unique_ptr<ASTExpr>>>{};
             cmp.push_back(std::move($1));
-            auto w_case = ASTWordCase(std::move(cmp), std::move($2));
+            auto w_case = ASTWordCase(std::move(cmp), std::move($2), {loc.begin.line, loc.begin.column});
             $$ = std::make_unique<ASTWordCase>(std::move(w_case));
           }
           | w_label word_case { 
@@ -943,23 +926,25 @@ word_case : w_label statement {
               $$ = std::move(wc);
             } else {
               ASTDefaultCase dc = std::move(*static_cast<ASTDefaultCase*>(w_case.get()));
-              auto new_w_case = ASTWordCase(std::move(dc));
+              auto new_w_case = ASTWordCase(std::move(dc), {loc.begin.line, loc.begin.column});
               new_w_case.add_case(std::move($1));
               $$ = std::make_unique<ASTWordCase>(std::move(new_w_case));
             }
           }
           | default statement {
             /* This has to return ASTDefault.  */
-            auto def = ASTDefaultCase(std::move($2));
+            auto def = ASTDefaultCase(std::move($2), {loc.begin.line, loc.begin.column});
             $$ = std::make_unique<ASTDefaultCase>(std::move(def));
           }
           | default word_case {
             auto w_case = std::move($2);
             auto a_type = w_case -> type();
             assert((a_type == ASTType::ASTWordCase || a_type == ASTType::ASTDefaultCase) && "Type mismatch in Word-Case parsing.");
-            if (a_type == ASTType::ASTDefaultCase) {
-              assert(false && "TODO: error message for multiple default word cases.");
-            }
+
+             /* This assert should be a warning--possibly an error condition. 
+                Same as with ASTStringCase
+             */
+            assert(a_type != ASTType::ASTDefaultCase && "TODO: error message for multiple default word cases.");
             auto wc = std::unique_ptr<ASTWordCase>(static_cast<ASTWordCase*>(w_case.release()));
             wc -> holds_default() = true;
             $$ = std::move(wc);
@@ -999,7 +984,7 @@ word_comp : non_relational {
 
                 /* LHS is min_int (as usize)*/
                 auto lhs_val = static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::min());
-                auto lhs = std::make_unique<ASTNumber>(ASTNumber(lhs_val));
+                auto lhs = std::make_unique<ASTNumber>(ASTNumber(lhs_val, {loc.begin.line, loc.begin.column}));
                 $$ = std::make_pair<std::unique_ptr<ASTExpr>, std::unique_ptr<ASTExpr>>(
                   std::move(lhs),
                   std::move(side)
@@ -1010,7 +995,7 @@ word_comp : non_relational {
                 /* Side is RHS -inclusive */
                 /* LHS is min_int (as usize)*/
                 auto lhs_val = static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::min());
-                auto lhs = std::make_unique<ASTNumber>(ASTNumber(lhs_val));
+                auto lhs = std::make_unique<ASTNumber>(ASTNumber(lhs_val, {loc.begin.line, loc.begin.column}));
                 $$ = std::make_pair<std::unique_ptr<ASTExpr>, std::unique_ptr<ASTExpr>>(
                   std::move(lhs),
                   std::move(side)
@@ -1024,7 +1009,7 @@ word_comp : non_relational {
                 (side -> value()) = (side -> value()) + 1;
 
                 auto rhs_val = static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max());
-                auto rhs = std::make_unique<ASTNumber>(ASTNumber(rhs_val));
+                auto rhs = std::make_unique<ASTNumber>(ASTNumber(rhs_val, {loc.begin.line, loc.begin.column}));
                 $$ = std::make_pair<std::unique_ptr<ASTExpr>, std::unique_ptr<ASTExpr>>(
                   std::move(side),
                   std::move(rhs)
@@ -1034,7 +1019,7 @@ word_comp : non_relational {
               case Binop::GtEq: {
                 /* Side is LHS. */
                 auto rhs_val = static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max());
-                auto rhs = std::make_unique<ASTNumber>(ASTNumber(rhs_val));
+                auto rhs = std::make_unique<ASTNumber>(ASTNumber(rhs_val, {loc.begin.line, loc.begin.column}));
                 $$ = std::make_pair<std::unique_ptr<ASTExpr>, std::unique_ptr<ASTExpr>>(
                   std::move(side),
                   std::move(rhs)
@@ -1042,9 +1027,10 @@ word_comp : non_relational {
                 break;
               }
                /* This is technically unreachable by the grammar. */
-              default:
+              default: {
                yy::Parser::error(loc, "Invalid operator used in word select");
                YYABORT;
+               }
             }
           }
           ;
@@ -1055,28 +1041,10 @@ non_relational : numeric_case {
                  auto lhs = std::unique_ptr<ASTNumber>(static_cast<ASTNumber*>(np.release()));
                  // Copy to the rhs.
                  size_t num = lhs -> value();
-                 auto rhs = std::make_unique<ASTNumber>(ASTNumber(num));
+                 auto rhs = std::make_unique<ASTNumber>(ASTNumber(num,{loc.begin.line, loc.begin.column}));
                  $$ = std::make_pair<std::unique_ptr<ASTExpr>, std::unique_ptr<ASTExpr>>(std::move(lhs), std::move(rhs));
                }
                | numeric_case RANGE_OP signed_numeric {
-                 /* This is a simple construction of std::unique_ptr<std::pair<...>>
-
-                    However, this should also validate that the range is valid.
-                    Per the specification this case can only be true if:
-                    lhs <= select <= rhs
-                    -- This is not explicitly stated to forbid reversing the ranges:
-                    e.g. lhs >= rhs.
-                    --> In a modern context, this is legal, but resolve to empty ranges.
-                    --> Eh's arithmetic and comparison is all signed, so this would
-                        end leading to a contradiction.
-
-                    --> So, in this case, I think most reasonably this should spit out a warning,
-                        the location, a "did you mean...?".
-
-                    --> ***Still return the ASTNode***
-                        --> either prune at codegen time, or compile it to llvm 
-                            and let llvm's optimizer prune out the dead code.
-                 */
                  std::unique_ptr<ASTExpr> p_lhs = std::move($1);
                  std::unique_ptr<ASTExpr> p_rhs = std::move($3);
                  assert(p_lhs -> type() == ASTType::ASTNumber && "word case range up type invariant violation lhs."); 
@@ -1142,35 +1110,33 @@ iterative_statement : repeat_statement {
 
 repeat_statement : REPEAT statement {
                    /* Return ASTRepeat */
-                   auto repeat = ASTRepeat(std::move($2));
+                   auto repeat = ASTRepeat(std::move($2), {loc.begin.line, loc.begin.column});
                    $$ = std::make_unique<ASTRepeat>(std::move(repeat));
                  }
                  ;
 
 while_statement : WHILE LMOE value RMOE statement {
                   /* Return ASTWhile */
-                  auto wh_stat = ASTWhile(std::move($3), std::move($5));
+                  auto wh_stat = ASTWhile(std::move($3), std::move($5), {loc.begin.line, loc.begin.column});
                   $$ = std::make_unique<ASTWhile>(std::move(wh_stat));
                 }
                 ;
       /* for ( <expr-init> ; <expr-test> ; <expr-incr> ) statement */
 for_statement : FOR LMOE loop_ind SEMI value SEMI loop_ind RMOE statement {
                 /* Return ASTFor*/
-                auto for_stat = ASTFor(std::move($3), std::move($5), std::move($7), std::move($9));
+                auto for_stat = ASTFor(std::move($3), std::move($5), std::move($7), std::move($9), {loc.begin.line, loc.begin.column});
                 $$ = std::make_unique<ASTFor>(std::move(for_stat));
               }
               ;
- /* Loop induction vars, both init and incr are just ASTExpr */
+
 loop_ind : { /* Null */
              $$ = nullptr;
          } 
          | value { 
-           /* Propagate ASTExpr */
            $$ = std::move($1);
          }
          ;
 
-    /* <value> is essentially equivalent to B's rvalue semantics. */
 value : LMOE value RMOE {
         $$ = std::move($2);
       }
@@ -1178,64 +1144,27 @@ value : LMOE value RMOE {
         /* These next three rules are lvalues (in addition to byte_name) */
       | identifier {
         /* ASTVariableExpr */
-        auto expr = ASTVariableExpr(std::move($1));
+        auto expr = ASTVariableExpr(std::move($1), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTVariableExpr>(std::move(expr));
       }
       | ASTR value %prec UNARY { 
-        /* This -has- to be treated as an Array (word) dereference.
-           Per the specification, an Eh pointer is either an Eh address
-           (start of word list), or a relative offset to a word.
 
-           The byte-name assignment is the only way to dereference a byte.
-           Dereferencing a string pointer with * will result in UB.
-           (if a string is longer than the word size, it'll work, but the value
-            will be nonsense)
-            
-            *** This has to return ASTWordDeref()
-                -> identifier is lhs, rhs is ASTNumber(0)
-        */
-        
         std::unique_ptr<ASTExpr> lhs = std::move($2);
         /* Rhs is just 0*/
-        auto rhs = std::make_unique<ASTNumber>(ASTNumber(0));
-        auto deref = ASTWordDeref(std::move(lhs), std::move(rhs));
+        auto rhs = std::make_unique<ASTNumber>(ASTNumber(0, {loc.begin.line, loc.begin.column}));
+        auto deref = ASTWordDeref(std::move(lhs), std::move(rhs), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTWordDeref>(std::move(deref));
         
       }
       | value LLARRY value RLARRY %prec POSTFIX {
-        /* This is ASTWordDeref(valuelhs , valuerhs) */
-         
-        auto deref = ASTWordDeref(std::move($1), std::move($3));
+        auto deref = ASTWordDeref(std::move($1), std::move($3), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTWordDeref>(std::move(deref));
       }
-        /* byte_name: value { value } 
-           Per the semantics of the language, this isn't commutative.
-           The lhs must be a string pointer.
-           --In keeping with the spirit of the language,
-             this will not be enforced.
-
-           --Simple cases like 1{str} is still UB, but
-             will result in correct code.
-        */
       | value LCURLY value RCURLY %prec POSTFIX {
-        /* This is ASTStringDeref (byte indexing)
-           Per above -> this is the only way to work with bytes from a pointer.
-           Performing any sort of numeric computation on bytes isn't defined
-            -> these should really only be char-literals and only assignment.
-            -> that said, type-checking is not part of this language.
-            -> For now, llvm will just crash when trying to compile that
-               kind of operation.
-            -> ALSO: the right hand side -has- to be a pointer.
-            -> so it has to be an lvalue.
-        */
-        auto deref = ASTStringDeref(std::move($1), std::move($3));
+        auto deref = ASTStringDeref(std::move($1), std::move($3), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTStringDeref>(std::move(deref));
       }
       | value LMOE arg_list RMOE %prec POSTFIX{ 
-        /* NOTE: this has to explicitly check and make sure
-           that the first argument is an lvalue.
-           ASTWordDeref, ASTStringDeref, IDENTIFIER are lvalues.
-        */
         std::unique_ptr<ASTExpr> id = std::move($1);
         switch (id -> type()) {
           /* Word derference via indexing/explicit unary dereference decay to
@@ -1255,151 +1184,124 @@ value : LMOE value RMOE {
             -- For now this is just a bandaid to get the 
                codegen going for example programs.
          */
-        $$ = check_swap_args_nargs(std::move(id), std::move($3));
+        $$ = check_swap_args_nargs(std::move(id), std::move($3), loc);
       }
       | value INC %prec POSTFIX { 
-        /* This is postinc/dec -> return ASTPost...
-           inc_dec should return the token, so that this code can branch.
-        */
-        
-        auto post_inc = ASTPostIncDec(IncrementType::Increment, std::move($1));
+        auto post_inc = ASTPostIncDec(IncrementType::Increment, std::move($1), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTPostIncDec>(std::move(post_inc));
       }
       | value DEC %prec POSTFIX { 
-        /* This is postinc/dec -> return ASTPost...
-           inc_dec should return the token, so that this code can branch.
-        */
-        
-        auto post_dec = ASTPostIncDec(IncrementType::Decrement, std::move($1));
+        auto post_dec = ASTPostIncDec(IncrementType::Decrement, std::move($1), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTPostIncDec>(std::move(post_dec));
       }
       | INC value %prec UNARY {
-        /* Same idea as above, but preincrement.
-        */
-        
-        auto pre_inc = ASTPreIncDec(IncrementType::Increment, std::move($2));
+        auto pre_inc = ASTPreIncDec(IncrementType::Increment, std::move($2), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTPreIncDec>(std::move(pre_inc));
       }
       | DEC value %prec UNARY {
-        /* Same idea as above, but preincrement.
-        */
-        
-        auto pre_dec = ASTPreIncDec(IncrementType::Decrement, std::move($2));
+        auto pre_dec = ASTPreIncDec(IncrementType::Decrement, std::move($2), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTPreIncDec>(std::move(pre_dec));
       }
       | unary_op value %prec UNARY {
-        /* Returns ASTUnary or AST-> unary_op should return the token.
-            branch on unary_op
-            --note Unop is now an enum class without a string-view method.
-            --I do not want to have to make one right now and once the AST
-              is constructing, it can itself be dumped to stdout.
-        */
-        
-        auto unary = ASTUnaryop(std::move($1), std::move($2));
+        auto unary = ASTUnaryop(std::move($1), std::move($2), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTUnaryop>(std::move(unary));
       }
         /* BINOPS: These can't be factored into a nonterminal or precedence rules break.  */
       | value AMP value {
-        /* This has to return ASTBinop */
-        auto binop = ASTBinop(Binop::Bitand, std::move($1), std::move($3));
+        
+        auto binop = ASTBinop(Binop::Bitand, std::move($1), std::move($3), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTBinop>(std::move(binop));
       }
       | value BITOR value {
-        /* This has to return ASTBinop */
-        auto binop = ASTBinop(Binop::Bitor, std::move($1), std::move($3));
+        
+        auto binop = ASTBinop(Binop::Bitor, std::move($1), std::move($3), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTBinop>(std::move(binop));
       }
       | value XOR value {
-        /* This has to return ASTBinop */
-        auto binop = ASTBinop(Binop::Xor, std::move($1), std::move($3));
+        
+        auto binop = ASTBinop(Binop::Xor, std::move($1), std::move($3), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTBinop>(std::move(binop));
       }
       | value LSHIFT value {
-        /* This has to return ASTBinop */
-        auto binop = ASTBinop(Binop::Lshift, std::move($1), std::move($3));
+        
+        auto binop = ASTBinop(Binop::Lshift, std::move($1), std::move($3), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTBinop>(std::move(binop));
       }
       | value RSHIFT value {
-        /* This has to return ASTBinop */
-        auto binop = ASTBinop(Binop::Rshift, std::move($1), std::move($3));
+        
+        auto binop = ASTBinop(Binop::Rshift, std::move($1), std::move($3), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTBinop>(std::move(binop));
       }
       | value ASTR value {
-        /* This has to return ASTBinop */
-        auto binop = ASTBinop(Binop::Mul, std::move($1), std::move($3));
+        
+        auto binop = ASTBinop(Binop::Mul, std::move($1), std::move($3), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTBinop>(std::move(binop));
       }
       | value DIV value {
-        /* This has to return ASTBinop */
-        auto binop = ASTBinop(Binop::Div, std::move($1), std::move($3));
+        auto binop = ASTBinop(Binop::Div, std::move($1), std::move($3), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTBinop>(std::move(binop));
       }
       | value MOD value {
-        /* This has to return ASTBinop */
-        auto binop = ASTBinop(Binop::Mod, std::move($1), std::move($3));
+        
+        auto binop = ASTBinop(Binop::Mod, std::move($1), std::move($3), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTBinop>(std::move(binop));
       }
       | value PLUS value {
-        /* This has to return ASTBinop */
-        auto binop = ASTBinop(Binop::Plus, std::move($1), std::move($3));
+        
+        auto binop = ASTBinop(Binop::Plus, std::move($1), std::move($3), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTBinop>(std::move(binop));
       }
       | value MINUS value {
-        /* This has to return ASTBinop */
-        auto binop = ASTBinop(Binop::Minus, std::move($1), std::move($3));
+        
+        auto binop = ASTBinop(Binop::Minus, std::move($1), std::move($3), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTBinop>(std::move(binop));
       }
       | value EQ value {
-        /* This has to return ASTBinop */
-        auto binop = ASTBinop(Binop::Eq, std::move($1), std::move($3));
+        
+        auto binop = ASTBinop(Binop::Eq, std::move($1), std::move($3), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTBinop>(std::move(binop));
       }
       | value NEQ value {
-        /* This has to return ASTBinop */
-        auto binop = ASTBinop(Binop::Neq, std::move($1), std::move($3));
+        
+        auto binop = ASTBinop(Binop::Neq, std::move($1), std::move($3), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTBinop>(std::move(binop));
       }
       | value LT value {
-        /* This has to return ASTBinop */
-        auto binop = ASTBinop(Binop::Lt, std::move($1), std::move($3));
+        
+        auto binop = ASTBinop(Binop::Lt, std::move($1), std::move($3), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTBinop>(std::move(binop));
       }
       | value GT value {
-        /* This has to return ASTBinop */
-        auto binop = ASTBinop(Binop::Gt, std::move($1), std::move($3));
+        
+        auto binop = ASTBinop(Binop::Gt, std::move($1), std::move($3), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTBinop>(std::move(binop));
       }
       | value LTEQ value {
-        /* This has to return ASTBinop */
-        auto binop = ASTBinop(Binop::LtEq, std::move($1), std::move($3));
+        
+        auto binop = ASTBinop(Binop::LtEq, std::move($1), std::move($3), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTBinop>(std::move(binop));
       }
       | value GTEQ value {
-        /* This has to return ASTBinop */
-        auto binop = ASTBinop(Binop::GtEq, std::move($1), std::move($3));
+        
+        auto binop = ASTBinop(Binop::GtEq, std::move($1), std::move($3), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTBinop>(std::move(binop));
       }
       | value LAND value {
-        /* This has to return ASTBinop */
-        auto binop = ASTBinop(Binop::Land, std::move($1), std::move($3));
+        
+        auto binop = ASTBinop(Binop::Land, std::move($1), std::move($3), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTBinop>(std::move(binop));
       }
       | value LOR value {
-        /* This has to return ASTBinop */
-        auto binop = ASTBinop(Binop::Lor, std::move($1), std::move($3));
+        
+        auto binop = ASTBinop(Binop::Lor, std::move($1), std::move($3), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTBinop>(std::move(binop));
       }
       | value QUERY value COLON value {
-        /* Transforms into an ASTIf-like expression*/
-        auto tern = ASTTernary(std::move($1), std::move($3), std::move($5));
+        auto tern = ASTTernary(std::move($1), std::move($3), std::move($5), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTTernary>(std::move(tern));
       }
       | value ASSIGN value {
-        /* ASTBinop */
-         /* NOTE: the binop codegen method is going to get gnarly. 
-            Assignment needs to implicitly upgrade a byte to a word.
-         */
-        auto binop = ASTBinop(Binop::Assign, std::move($1), std::move($3));
+        auto binop = ASTBinop(Binop::Assign, std::move($1), std::move($3), {loc.begin.line, loc.begin.column});
         $$= std::make_unique<ASTBinop>(std::move(binop));
       }
         /* NOTE: all of these need to check for ASTStringDeref
@@ -1414,7 +1316,7 @@ value : LMOE value RMOE {
             yy::Parser::error(loc, "Illegal plus-assign to byte-name."); 
             YYABORT;
         }
-        auto binop = ASTBinop(Binop::PlusEq, std::move(lhs), std::move($3));
+        auto binop = ASTBinop(Binop::PlusEq, std::move(lhs), std::move($3), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTBinop>(std::move(binop));
       }
       | value MINUSEQ value {
@@ -1424,7 +1326,7 @@ value : LMOE value RMOE {
             yy::Parser::error(loc, "Illegal minus-assign to byte-name."); 
             YYABORT;
         }
-        auto binop = ASTBinop(Binop::MinusEq, std::move(lhs), std::move($3));
+        auto binop = ASTBinop(Binop::MinusEq, std::move(lhs), std::move($3), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTBinop>(std::move(binop));
       }
       | value TIMESEQ value {
@@ -1434,7 +1336,7 @@ value : LMOE value RMOE {
             yy::Parser::error(loc, "Illegal mul-assign to byte-name."); 
             YYABORT;
         }
-        auto binop = ASTBinop(Binop::TimesEq, std::move(lhs), std::move($3));
+        auto binop = ASTBinop(Binop::TimesEq, std::move(lhs), std::move($3), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTBinop>(std::move(binop));
       }
       | value DIVEQ value {
@@ -1444,7 +1346,7 @@ value : LMOE value RMOE {
             yy::Parser::error(loc, "Illegal div-assign to byte-name."); 
             YYABORT;
         }
-        auto binop = ASTBinop(Binop::DivEq, std::move(lhs), std::move($3));
+        auto binop = ASTBinop(Binop::DivEq, std::move(lhs), std::move($3), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTBinop>(std::move(binop));
       }
       | value MODEQ value {
@@ -1454,7 +1356,7 @@ value : LMOE value RMOE {
             yy::Parser::error(loc, "Illegal mod-assign to byte-name."); 
             YYABORT;
         }
-        auto binop = ASTBinop(Binop::ModEq, std::move(lhs), std::move($3));
+        auto binop = ASTBinop(Binop::ModEq, std::move(lhs), std::move($3), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTBinop>(std::move(binop));
       }
       | value LSHIFTEQ value {
@@ -1464,7 +1366,7 @@ value : LMOE value RMOE {
             yy::Parser::error(loc, "Illegal shift-assign to byte-name."); 
             YYABORT;
         }
-        auto binop = ASTBinop(Binop::LshiftEq, std::move(lhs), std::move($3));
+        auto binop = ASTBinop(Binop::LshiftEq, std::move(lhs), std::move($3), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTBinop>(std::move(binop));
       }
       | value RSHIFTEQ value {
@@ -1474,7 +1376,7 @@ value : LMOE value RMOE {
             yy::Parser::error(loc, "Illegal shift-assign to byte-name."); 
             YYABORT;
         }
-        auto binop = ASTBinop(Binop::RshiftEq, std::move(lhs), std::move($3));
+        auto binop = ASTBinop(Binop::RshiftEq, std::move(lhs), std::move($3), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTBinop>(std::move(binop));
       }
       | value ANDEQ value {
@@ -1484,7 +1386,7 @@ value : LMOE value RMOE {
             yy::Parser::error(loc, "Illegal and-assign to byte-name."); 
             YYABORT;
         }
-        auto binop = ASTBinop(Binop::AndEq, std::move(lhs), std::move($3));
+        auto binop = ASTBinop(Binop::AndEq, std::move(lhs), std::move($3), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTBinop>(std::move(binop));
       }
       | value XOREQ value {
@@ -1494,7 +1396,7 @@ value : LMOE value RMOE {
             yy::Parser::error(loc, "Illegal xor-assign to byte-name."); 
             YYABORT;
         }
-        auto binop = ASTBinop(Binop::XorEq, std::move(lhs), std::move($3));
+        auto binop = ASTBinop(Binop::XorEq, std::move(lhs), std::move($3), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTBinop>(std::move(binop));
       }
       | value OREQ value {
@@ -1504,7 +1406,7 @@ value : LMOE value RMOE {
             yy::Parser::error(loc, "Illegal or-assign to byte-name."); 
             YYABORT;
         }
-        auto binop = ASTBinop(Binop::OrEq, std::move(lhs), std::move($3));
+        auto binop = ASTBinop(Binop::OrEq, std::move(lhs), std::move($3), {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTBinop>(std::move(binop));
       }
       | constant { 
@@ -1559,20 +1461,20 @@ constant : string_constant {
            /* This has to be in ascii.
               it'll be "char" type, but it should be fine to cast to uint8_t
            */
-           auto byte = ASTByte((uint8_t) $1);
+           auto byte = ASTByte((uint8_t) $1, {loc.begin.line, loc.begin.column});
            $$ = std::make_unique<ASTByte>(std::move(byte)); 
          }
          ;
 
 string_constant : STRING_CONST {
-                  auto sc = ASTStringConst(std::move($1));
+                  auto sc = ASTStringConst(std::move($1), {loc.begin.line, loc.begin.column});
                   $$ = std::make_unique<ASTStringConst>(std::move(sc));
                 }
                 ;
 
 
 numeric: NUMBER { 
-        auto num = ASTNumber($1);
+        auto num = ASTNumber($1, {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTNumber>(std::move(num));
        }
        ;
@@ -1590,6 +1492,13 @@ identifier : IDENTIFIER {
                -- It's easiest to just do all of them, rather than try to pick
                which are functions/which are variables.
                --> the information will end up getting stripped out anyway.
+
+               --> It -technically- doesn't matter if mangling happens at codegen/parsing time,
+                   but the AST will get dumped with the mangled names.
+                   ** I don't personally think this is much of a problem, but it's something 
+                   to consider changing.
+
+               ** If name-mangling happens later, is_arg/is_nargs is going to need to be changed slightly.
 
                */
              
@@ -1662,7 +1571,7 @@ std::vector<std::pair<ptrdiff_t, ptrdiff_t>> case_pair_maker(const std::vector<s
   return pairs;
 }
 
-// This is a case of the "activity selection algorithm
+  // This is a case of the "activity selection algorithm"
 bool no_overlaps(std::vector<std::pair<ptrdiff_t, ptrdiff_t>>& pairs) {
   // Vacuous case.
   if (pairs.size() == 1) {
@@ -1713,30 +1622,28 @@ bool valid_word_case_list(const std::vector<std::unique_ptr<ASTStatement>>& case
     ** loc.end.column -> column end
  */
 void yy::Parser::error(const yy::location& l, const std::string& m) {
-  std::cerr << "Line: " << loc.begin.line << " Col: " << loc.begin.column << "Error: " << m << std::endl;
+  std::cerr << "Line: " << l.begin.line << " Col: " << l.begin.column << "Error: " << m << std::endl;
 }
-  /* TODO: refactor this once name-mangling is fully implemented.
-     It needs to catch the -exact- .Nargs/.Args name, so if it's done in lexing
-     vs parsing, this needs to be accounted for.
+  /* TODO: This also need to handle casting directives once added into the ast.
      */  
-std::unique_ptr<ASTExpr> check_swap_args_nargs(std::unique_ptr<ASTExpr> id, std::vector<std::unique_ptr<ASTExpr>> params){
+std::unique_ptr<ASTExpr> check_swap_args_nargs(std::unique_ptr<ASTExpr> id, std::vector<std::unique_ptr<ASTExpr>> params, yy::location& loc){
   if (id -> type() == ASTType::ASTVariableExpr) {
     auto &var = *static_cast<ASTVariableExpr*>(id.get());
 
     if (eh_mangle::is_nargs(var.name())) {
-      auto swap = ASTVariableExpr(eh_mangle::nargs_name());
+      auto swap = ASTVariableExpr(eh_mangle::nargs_name(), {loc.begin.line, loc.begin.column});
       return std::make_unique<ASTVariableExpr>(std::move(swap));
     }
     
     if (eh_mangle::is_arg(var.name())) {
-      auto lhs = std::make_unique<ASTVariableExpr>(eh_mangle::arg_name());
+      auto lhs = std::make_unique<ASTVariableExpr>(ASTVariableExpr(eh_mangle::arg_name(), {loc.begin.line, loc.begin.column}));
       // This should be a proper error msg.
       assert(params.size() == 1 && "Invalid number of arguments sent to .Arg");
-      auto swap = ASTWordDeref(std::move(lhs), std::move(params[0]));
+      auto swap = ASTWordDeref(std::move(lhs), std::move(params[0]), {loc.begin.line, loc.begin.column});
       return std::make_unique<ASTWordDeref>(std::move(swap));
     }
   } 
 
-  auto fn_call = ASTFnCall(std::move(id), std::move(params));
+  auto fn_call = ASTFnCall(std::move(id), std::move(params), {loc.begin.line, loc.begin.column});
   return std::make_unique<ASTFnCall>(std::move(fn_call));
  }
