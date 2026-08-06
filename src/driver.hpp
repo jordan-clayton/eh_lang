@@ -160,6 +160,8 @@ public:
   //
   // ** if the -name- needs to follow the AST, write a proxy object.
   // ** TODO: this should probably throw if the AST is null.
+  // ** Still not sure-->the path could be taken in as an argument and
+  //    be moved into different DTO proxies to follow the pipeline.
   std::unique_ptr<ASTStatement> consume_ast() && { return std::move(m_ast); }
   std::unique_ptr<ASTStatement> consume_ast() & = delete;
 
@@ -207,7 +209,14 @@ class LlvmIrDriver {
   // TODO: error codes
 public:
   LlvmIrDriver() = delete;
-  LlvmIrDriver(const std::string &mod_name, std::unique_ptr<ASTStatement> ast)
+  // ** see above comments re: consuming the path and passing it around
+  //    via DTO proxies.
+  // --> These classes could be viewed as "transformers" that take in
+  //     the DTO, process it accordingly and in-effect transform the DTO into
+  //     a form required for the next stage of the pipeline.
+  //     (This seems most easiest to follow, so consider this heavily pls).
+  //
+  LlvmIrDriver(const fs::path &mod_name, std::unique_ptr<ASTStatement> ast)
       : m_llvm_ctx{mod_name}, m_ast{std::move(ast)} {
     // TODO: this has to check for null and bail out accordingly.
     // This class should -never- be constructed with a null ast;
@@ -278,8 +287,8 @@ class BinExporter {
 
 public:
   BinExporter() = delete;
-  BinExporter(LlvmIr ir, fs::path out_path)
-      : m_ir{std::move(ir)}, m_out_path{std::move(out_path)} {
+  BinExporter(LlvmIr ir, fs::path in_path)
+      : m_ir{std::move(ir)}, m_out_path{std::move(in_path)} {
     m_out_path.replace_extension("o");
   }
 
@@ -294,8 +303,8 @@ class TreeDumper {
 
 public:
   TreeDumper() = delete;
-  TreeDumper(std::unique_ptr<ASTStatement> ast, fs::path out_path)
-      : m_ast{std::move(ast)}, m_out_path{std::move(out_path)} {
+  TreeDumper(std::unique_ptr<ASTStatement> ast, fs::path in_path)
+      : m_ast{std::move(ast)}, m_out_path{std::move(in_path)} {
     // TODO: check what llvm uses for it's ast-dump.
     m_out_path.replace_extension("ast");
   }
@@ -308,8 +317,8 @@ class LlExporter {
 
 public:
   LlExporter() = delete;
-  LlExporter(LlvmIr ir, fs::path out_path)
-      : m_ir{std::move(ir)}, m_out_path{std::move(out_path)} {
+  LlExporter(LlvmIr ir, fs::path in_path)
+      : m_ir{std::move(ir)}, m_out_path{std::move(in_path)} {
     m_out_path.replace_extension("ll");
   }
   bool finalize();
@@ -324,8 +333,8 @@ class BitcodeExporter {
 
 public:
   BitcodeExporter() = delete;
-  BitcodeExporter(LlvmIr ir, fs::path out_path)
-      : m_ir{std::move(ir)}, m_out_path{std::move(out_path)} {
+  BitcodeExporter(LlvmIr ir, fs::path in_path)
+      : m_ir{std::move(ir)}, m_out_path{std::move(in_path)} {
     m_out_path.replace_extension("bc");
   }
   bool finalize();
@@ -337,8 +346,8 @@ class AsmExporter {
 
 public:
   AsmExporter() = delete;
-  AsmExporter(LlvmIr ir, fs::path out_path)
-      : m_ir{std::move(ir)}, m_out_path{std::move(out_path)} {
+  AsmExporter(LlvmIr ir, fs::path in_path)
+      : m_ir{std::move(ir)}, m_out_path{std::move(in_path)} {
     m_out_path.replace_extension("s");
   }
 

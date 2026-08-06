@@ -50,9 +50,12 @@ void LlvmDebugCtx::emit_location(const SourceLocation *loc,
 
   // Since the only two scopes in this language are fn and global,
   // there isn't a need for a stack.
+  // m_cu is "global scope"
   DIScope *scope = (m_current_scope) ? m_current_scope : m_cu;
 
   builder.SetCurrentDebugLocation(
       DILocation::get(scope->getContext(), loc->line, loc->col, scope));
 }
+
+void LlvmDebugCtx::finalize() { m_di_builder->finalize(); }
 } // namespace llvm_dwarf

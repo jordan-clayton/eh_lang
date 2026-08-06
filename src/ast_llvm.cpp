@@ -12,18 +12,20 @@
 #include <llvm/IR/Verifier.h>
 #pragma GCC diagnostic pop
 
-// Remaining Codegen methods that need to be implemented are marked with
-// TODO: ASTNode::codegen
-// There are additional TODOs that need resolution, but for the most part
-// the remaining nodes can be searched for relatively quickly.
+// TODO: ASTTwit still needs codegen.
+// ** The node needs major refactoring, so refrain from trying to
+//    make codegen happen until that's been fixed up.
 
-// Token definitions for Binop/Unop are already included in ast.hpp
-// --they're in ops.hpp if they need to be referenced.
+// TODO: REPLACE ALL TABLE-INSERTS WITH THE LLVM GENERATED NAME TO
+// AVOID CLOBBERING/COLLISIONS.
 
-// Function/Foreign/Word/String are all just pointer.
-// The byte-name{n} operator is the only way to get byte ptr arithmetic.
+// TODO: emit location (ctx.emit_location(get_location())) at every major
+// node codegen for breakpoints.
+// ** grep "::codegen to jump to locations.
+// I'm not 100% sure whether "emit_location" has to be done before any allocas
+// ** this is only really relevant for variable decls->look into this later.
 
-// ****TODO: review control flow nodes
+// TODO: review control flow nodes
 // - and make sure they all have dead_bb to follow the CreateBr.
 // - Similarly, review calls to CreateBr (terminators) to make sure that
 //   insertion is happening in a new block.
@@ -40,8 +42,16 @@
 //
 // ** if using llvm < 23 (e.g. 22), continue using getTerminator()
 //    (and expect to crash on systems using llvm 23).
+//
+// ** If the BB termination invariant is indeed upheld by the codegen,
+//    just remove hasTerminator/getTerminator/getTerminatorOrNull.
 
 using namespace llvm;
+
+// TODO: refactor name mangling out of parsing and do it here in codegen.
+// ** DIBuilder "create..." functions have a parameter for "LinkageName"
+// which is explicitly for mangled/linker names.
+
 using namespace eh_mangle;
 using Llctx = LlvmCodegenCtx;
 
@@ -71,7 +81,11 @@ Type *get_libc_int_type(Llctx &ctx) {
 // lot which would clarify how to implement this.
 //
 // The function/external is defined to be "first use", and so this will
-// eventually need something clever to produce that.
+// eventually need something clever to produce that behavior with
+// respect to function vs extern.
+// ** expect functions vs functions and variables vs variables
+//    to be handled with smarter implementation.
+//
 //
 // For now, lookups are args -> auto -> (visible) extern -> functions
 static std::pair<Value *, ExprKind> lookup_addr(Llctx &ctx,
@@ -138,13 +152,8 @@ static std::pair<Value *, ExprKind> lookup_addr(Llctx &ctx,
   return {nullptr, ExprKind::Unknown};
 }
 
-// TODO: refactor all statement pairs here to just use the fncall.
-static Type *get_word_type(Llctx &ctx) {
-  auto ptr_size = ctx.mod().getDataLayout().getPointerSizeInBits();
-  return Type::getIntNTy(ctx.ctx(), ptr_size);
-}
-
-// TODO: refactor the Array/String dereferencing to use this helper function
+// The ASTString/Word Deref functions need to do a bit of additional massaging
+// with foreign types, so they need to handle this stuff differently.
 static bool is_pointer(ExprKind k) {
   switch (k) {
   case ExprKind::Pointer:
@@ -166,7 +175,7 @@ static bool both_pointers(ExprKind k1, ExprKind k2) {
 }
 
 static Value *cast_to_word(Value *val, ExprKind kind, Llctx &ctx) {
-  auto type = get_word_type(ctx);
+  auto type = ctx.word_type();
   switch (kind) {
   case ExprKind::Pointer:
   case ExprKind::BytePointer: {
@@ -202,8 +211,8 @@ static Value *cast_to_word(Value *val, ExprKind kind, Llctx &ctx) {
 }
 
 static Value *cast_to_byte(Value *val, ExprKind kind, Llctx &ctx) {
-  auto byte_type = Type::getInt8Ty(ctx.ctx());
-  auto word_type = get_word_type(ctx);
+  auto byte_type = ctx.byte_type();
+  auto word_type = ctx.word_type();
   switch (kind) {
   case ExprKind::Pointer:
   case ExprKind::BytePointer: {
@@ -241,8 +250,8 @@ static Value *cast_to_byte(Value *val, ExprKind kind, Llctx &ctx) {
 }
 
 static Value *cast_to_ptr(Value *val, ExprKind kind, Llctx &ctx) {
-  auto ptr_type = PointerType::get(ctx.ctx(), 0);
-  auto word_type = get_word_type(ctx);
+  auto ptr_type = ctx.ptr_type();
+  auto word_type = ctx.word_type();
   switch (kind) {
   // TODO: remember to swap pointer and treat like a word when Array/Pointer
   // are separated.
@@ -280,7 +289,7 @@ prep_fn_argv(const std::vector<Value *> &args, Llctx &ctx) {
   auto fn = ctx.builder().GetInsertBlock()->getParent();
   assert(fn &&
          "Function calls (and argument prep) need to happen in a function.");
-  auto word_type = get_word_type(ctx);
+  auto word_type = ctx.word_type();
   auto argc = ConstantInt::get(word_type, args.size());
   // Create an alloca for argv
   auto tmp = IRBuilder<>(&(fn->getEntryBlock()), fn->getEntryBlock().begin());
@@ -464,7 +473,7 @@ static LLVMExprCodegen binop_assignment(ASTExpr &lhs, ASTExpr &rhs,
 
 static LLVMExprCodegen binop_aug_assign(Binop op, ASTExpr &lhs, ASTExpr &rhs,
                                         Llctx &ctx) {
-  auto word_type = get_word_type(ctx);
+  auto word_type = ctx.word_type();
   // ASTStringDeref is already enforced during parsing.
   // The other two are not, (yet)
   assert((lhs.type() == ASTType::ASTVariableExpr ||
@@ -584,9 +593,9 @@ static LLVMExprCodegen binop_aug_assign(Binop op, ASTExpr &lhs, ASTExpr &rhs,
 static LLVMExprCodegen expr_relational(Binop op, Type *lhs_type,
                                        LLVMExprCodegen lhs, LLVMExprCodegen rhs,
                                        Llctx &ctx) {
-  auto ptr_type = PointerType::get(ctx.ctx(), 0);
-  auto word_type = get_word_type(ctx);
-  auto byte_type = Type::getInt8Ty(ctx.ctx());
+  auto ptr_type = ctx.ptr_type();
+  auto word_type = ctx.word_type();
+  auto byte_type = ctx.byte_type();
 
   if (lhs_type == ptr_type) {
     rhs.val = cast_to_ptr(rhs.val, rhs.kind, ctx);
@@ -655,7 +664,7 @@ handle_ptr_arithmetic(LLVMExprCodegen lhs, LLVMExprCodegen rhs, Llctx &ctx) {
   if (lhs_ptr) {
     switch (rhs.kind) {
     case ExprKind::Byte: {
-      rhs.val = ctx.builder().CreateZExt(rhs.val, get_word_type(ctx));
+      rhs.val = ctx.builder().CreateZExt(rhs.val, ctx.word_type());
     }
     case ExprKind::Word: {
       return {lhs.val, rhs.val};
@@ -668,7 +677,7 @@ handle_ptr_arithmetic(LLVMExprCodegen lhs, LLVMExprCodegen rhs, Llctx &ctx) {
   // Otherwise, rhs has the pointer.
   switch (lhs.kind) {
   case ExprKind::Byte: {
-    lhs.val = ctx.builder().CreateZExt(lhs.val, get_word_type(ctx));
+    lhs.val = ctx.builder().CreateZExt(lhs.val, ctx.word_type());
   }
   case ExprKind::Word: {
     return {rhs.val, lhs.val};
@@ -687,8 +696,8 @@ handle_ptr_arithmetic(LLVMExprCodegen lhs, LLVMExprCodegen rhs, Llctx &ctx) {
 static LLVMExprCodegen expr_arithmetic(Binop op, Type *lhs_type,
                                        LLVMExprCodegen lhs, LLVMExprCodegen rhs,
                                        Llctx &ctx) {
-  auto ptr_type = PointerType::get(ctx.ctx(), 0);
-  auto byte_type = Type::getInt8Ty(ctx.ctx());
+  auto ptr_type = ctx.ptr_type();
+  auto byte_type = ctx.byte_type();
 
   if (lhs_type == ptr_type) {
     rhs.val = cast_to_ptr(rhs.val, rhs.kind, ctx);
@@ -761,9 +770,9 @@ static LLVMExprCodegen binop_expr(Binop op, ASTExpr &lhs, ASTExpr &rhs,
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
   assert(parent_fn && "A ternary can only be inside a function.");
 
-  auto word_type = get_word_type(ctx);
-  auto ptr_type = PointerType::get(ctx.ctx(), 0);
-  auto byte_type = Type::getInt8Ty(ctx.ctx());
+  auto word_type = ctx.word_type();
+  auto ptr_type = ctx.ptr_type();
+  auto byte_type = ctx.byte_type();
   // For lazy evaluation & logical exprs.
   auto bool_type = Type::getInt1Ty(ctx.ctx());
 
@@ -1014,8 +1023,8 @@ bool generate_main_entry_point(Llctx &ctx) {
 
   ctx.start_new_function();
 
-  auto word_type = get_word_type(ctx);
-  auto ptr_type = PointerType::get(ctx.ctx(), 0);
+  auto word_type = ctx.word_type();
+  auto ptr_type = ctx.ptr_type();
   auto libc_int_type = get_libc_int_type(ctx);
 
   auto f_type =
@@ -1080,27 +1089,16 @@ bool generate_main_entry_point(Llctx &ctx) {
 
 //--------------GLOBAL---------------------------------
 
-// TODO: add a sentinel flag to flip in Llctx to notify whether there's a
-// "main" function. There's a function in the name manging namespace:
-// is_main( string )
-// -> call is_main(m_name) and flip accordingly
-// -> per the semantics of the language, only the -first- declaration should
-// be
-//    used.
-// -> I've yet to fully enforce/track that, but, I think this should
-// probably
-//    skip compiling a second main and throw a warning.
+// TODO: handle name collisions by getting the function's name -from- llvm.
+// TODO: refactor the error once an errors module has been cooked up.
+// TODO: refactor this to collect function information, arguments, etc.
+//       and call "debug_prep_new_fn" from the Llctx before
+//       emitting the body of the function.
+
 void ASTFnDefn::codegen(Llctx &ctx) {
   // Clear the context to start creating a new fn.
   ctx.start_new_function();
 
-  // One caveat:
-  // -- If this function's name is an Eh "main" and there's already an
-  //    Eh "main", warn and skip codegen.
-  //
-  // --> per the specification, it's allowed to have multiple definitions
-  //     of the same identifier, but only the first occurrence is
-  //     codegen'd.
   if (is_main(m_name) && ctx.has_main()) {
     // TODO: swap this to proper error reporting
     // -> easier to do with additional location data.
@@ -1108,8 +1106,8 @@ void ASTFnDefn::codegen(Llctx &ctx) {
               << "Subsequent defintions get ignored." << std::endl;
   }
 
-  auto word_type = get_word_type(ctx);
-  auto ptr_type = PointerType::get(ctx.ctx(), 0);
+  auto word_type = ctx.word_type();
+  auto ptr_type = ctx.ptr_type();
   auto f_type = FunctionType::get(word_type, {word_type, ptr_type}, false);
 
   // Create the function prototype
@@ -1173,8 +1171,33 @@ void ASTFnDefn::codegen(Llctx &ctx) {
         word_type, eh_arg, {ConstantInt::get(word_type, i)},
         m_args[i] + ".addr");
     // Create a binding in the fn_args map.
+    // ** NOTE: since arguments aren't explicitly codegen'd by name,
+    //    this can't pull from llvm.
+    //
+    // ** Expect there to be logic in the ctx to warn and do the mangling
+    //    manually.
     ctx.add_fn_arg(m_args[i], slot);
   }
+
+  // TODO: generate the debug information for the function.
+  // *** I am still -not- quite sure how to handle this.
+  // *** since arguments -can- have different (word/ptr) type, and this
+  //     information is only revealed upon (correct) use.
+  //
+  // *** I am not yet sure whether it is possible to generate debug information
+  //     that reflects the code structure instead of how it's represented
+  //     internally.
+  //
+  // ** it -is- possible to get the index, the Value*, all line information,
+  //    etc.
+  // ** It may have to be the case that all arguments are assumed to be ptr
+  //    to word.
+
+  // Emit the location (if there's a debug ctx).
+  // ** if there's no debug ctx, this is a nop.
+  // ** The prologue emission hack (per llvm) is expected to have already
+  //    been performed when generating the debug info.
+  ctx.debug_emit_location(m_block->get_location());
 
   // Codegen the body of the function.
   m_block->codegen(ctx);
@@ -1200,7 +1223,9 @@ void ASTFnDefn::codegen(Llctx &ctx) {
 
   // Add the function to the named functions map
   // --> I -assume- this will be faster for lookup.
-  ctx.add_function(m_name, fn);
+  //
+  // *** get the name from the function pointer to avoid clobbering.
+  ctx.add_function(fn->getName().str(), fn);
 
   // Update the ctx if this module's name is an Eh "main"
   if (is_main(m_name)) {
@@ -1208,6 +1233,9 @@ void ASTFnDefn::codegen(Llctx &ctx) {
   }
 }
 
+// TODO: look up how to do DIBuilder stuff for global variables.
+// *** I believe location data is baked into the method call to generate
+//     variable metadata.
 void ASTGlobalNumber::codegen(Llctx &ctx) {
   // Generate the codegen for the value.
   auto data = m_initial_value->codegen(ctx);
@@ -1226,7 +1254,8 @@ void ASTGlobalNumber::codegen(Llctx &ctx) {
   auto g_num = new GlobalVariable(ctx.mod(), type, false,
                                   GlobalValue::ExternalLinkage, init, m_name);
 
-  ctx.add_extern(m_name, g_num, ExprKind::Word);
+  // To avoid collisions, this needs to get the name from the LLVM value.
+  ctx.add_extern(g_num->getName().str(), g_num, ExprKind::Word);
 }
 
 void ASTGlobalArray::codegen(Llctx &ctx) {
@@ -1340,27 +1369,15 @@ void ASTGlobalString::codegen(Llctx &ctx) {
   ctx.add_extern(m_name, g_str, ExprKind::BytePointer);
 }
 
-// TODO: the semantics of this should actually be "first declared"
-// rather than "extern var" vs "function".
+// This is not quite the "first-use" semantics per the language.
+// ** I -assume- this was more of a "finite memory for symbol table"
+//    sort of requirement.
 //
-// Could track modules/and let that be first lookup point.
-// For now, this is fine.
-//
-// NOTE: it is perfectly cromulent to emplace a function pointer in the
-// global Array.
-//
-//
-// The grammar doesn't necessarily necessitate it to be the case that
-// an identifier has to be a label.
-// It just specifies that the identifier's "name" has to point to
-// the first word of the function call.
-//
-// Since dereferencing: *a, and a[n] both result in a "name",
-// it's interpreted to be such that function pointers
-// stored in an array are callable.
-//
+// ** In the interest of historical accuracy, I do think this should
+//    still be replicated, in some fashion, but it'll require more tables.
+// TODO: look into emulating historical semantics.
 LLVMExprCodegen ASTGlobalIdentifier::codegen(Llctx &ctx) {
-  // std::cout << "Processing AST Global Identifier" << std::endl;
+  ctx.debug_emit_location(get_location());
   // Get the pointer value from the ctx global identifier tables.
 
   // These are all guaranteed to be Constant*, so they can be cast and then
@@ -1385,6 +1402,7 @@ LLVMExprCodegen ASTGlobalIdentifier::codegen(Llctx &ctx) {
 // -- It's only a bit sticky with function calls, so maybe don't.
 // -- Not sure.
 LLVMExprCodegen ASTVariableExpr::codegen(Llctx &ctx) {
+  ctx.debug_emit_location(get_location());
   // std::cout << "Processing AST VariableExpr" << std::endl;
   // Perform the lookup
   auto pair = lookup_addr(ctx, m_name);
@@ -1402,7 +1420,7 @@ LLVMExprCodegen ASTVariableExpr::codegen(Llctx &ctx) {
   }
   case ExprKind::Byte: {
     // Create a byte load.
-    auto type = Type::getInt8Ty(ctx.ctx());
+    auto type = ctx.byte_type();
     ret.val = ctx.builder().CreateLoad(type, pair.first);
     break;
   }
@@ -1425,7 +1443,7 @@ LLVMExprCodegen ASTVariableExpr::codegen(Llctx &ctx) {
 }
 
 LLVMExprCodegen ASTExprList::codegen(Llctx &ctx) {
-  // std::cout << "Processing AST ExprList" << std::endl;
+  ctx.debug_emit_location(get_location());
   auto size = m_exprs.size();
   auto ptr_size = ctx.mod().getDataLayout().getPointerSizeInBits();
   // This deals exclusively in words.
@@ -1495,6 +1513,7 @@ LLVMExprCodegen ASTExprList::codegen(Llctx &ctx) {
 
 // The complexity is buried in the above binop functions.
 LLVMExprCodegen ASTBinop::codegen(Llctx &ctx) {
+  ctx.debug_emit_location(get_location());
   // std::cout << "Processing AST Binop" << std::endl;
   auto binop_cat = binop_category(m_op);
   switch (binop_cat) {
@@ -1510,7 +1529,9 @@ LLVMExprCodegen ASTBinop::codegen(Llctx &ctx) {
     assert(false && "Unreachable case in binop codegen.");
   }
 }
+
 LLVMExprCodegen ASTUnaryop::codegen(Llctx &ctx) {
+  ctx.debug_emit_location(get_location());
   // std::cout << "Processing ASTUnary" << std::endl;
   // Valid unary operations are:
   // - Unop::Addr***
@@ -1531,8 +1552,8 @@ LLVMExprCodegen ASTUnaryop::codegen(Llctx &ctx) {
   // ** NOTE: with how frequently this gets called,
   // it should be a private member getter so that the pointer types
   // can all be pre-computed at the construction of a new llc_ctx
-  auto word_type = get_word_type(ctx);
-  auto ptr_type = PointerType::get(ctx.ctx(), 0);
+  auto word_type = ctx.word_type();
+  auto ptr_type = ctx.ptr_type();
   switch (m_op) {
   case Unop::Addr: {
     ret.kind = ExprKind::Pointer;
@@ -1758,8 +1779,8 @@ Value *ASTWordDeref::address(Llctx &ctx) {
 }
 
 LLVMExprCodegen ASTWordDeref::codegen(Llctx &ctx) {
-  // std::cout << "Processing ASTWordDeref" << std::endl;
-  auto type = get_word_type(ctx);
+  ctx.debug_emit_location(get_location());
+  auto type = ctx.word_type();
   auto addr = address(ctx);
 
   // Create the load
@@ -1775,7 +1796,7 @@ LLVMExprCodegen ASTWordDeref::codegen(Llctx &ctx) {
 
 Value *ASTStringDeref::address(Llctx &ctx) {
   // Get the dereferencing type.
-  auto type = Type::getInt8Ty(ctx.ctx());
+  auto type = ctx.byte_type();
 
   // Get the Word dereferncing type in-case one of the sides is foreign
   auto ptr_size = ctx.mod().getDataLayout().getPointerSizeInBits();
@@ -1876,8 +1897,8 @@ Value *ASTStringDeref::address(Llctx &ctx) {
 }
 
 LLVMExprCodegen ASTStringDeref::codegen(Llctx &ctx) {
-  // std::cout << "Processing ASTStringDeref" << std::endl;
-  auto type = Type::getInt8Ty(ctx.ctx());
+  ctx.debug_emit_location(get_location());
+  auto type = ctx.byte_type();
   Value *addr = address(ctx);
 
   // Create the load
@@ -1913,7 +1934,7 @@ LLVMExprCodegen ASTStringDeref::codegen(Llctx &ctx) {
 // the switch case into a utility function. Most of the code between Pre and
 // PostIncDec is identical.
 LLVMExprCodegen ASTPreIncDec::codegen(Llctx &ctx) {
-  // std::cout << "Processing ASTPreIncDec" << std::endl;
+  ctx.debug_emit_location(get_location());
   // These are only valid on lvalues/names: ASTWordDeref, ASTVariableExpr,
   // (ASTStringDeref is a byte-name).
 
@@ -1929,7 +1950,7 @@ LLVMExprCodegen ASTPreIncDec::codegen(Llctx &ctx) {
   // For loading/Constants.
   auto ptr_size = ctx.mod().getDataLayout().getPointerSizeInBits();
   auto type = Type::getIntNTy(ctx.ctx(), ptr_size);
-  auto byte_type = Type::getInt8Ty(ctx.ctx());
+  auto byte_type = ctx.byte_type();
 
   int diff = (m_inc_type == IncrementType::Increment) ? 1 : -1;
 
@@ -2025,7 +2046,7 @@ LLVMExprCodegen ASTPreIncDec::codegen(Llctx &ctx) {
 // replace it so that this becomes a function call and then do the
 // subtraction.
 LLVMExprCodegen ASTPostIncDec::codegen(Llctx &ctx) {
-  // std::cout << "Processing ASTPostIncDec" << std::endl;
+  ctx.debug_emit_location(get_location());
   // These are only valid on lvalues/names: ASTWordDeref, ASTVariableExpr,
   // (ASTStringDeref is a byte-name).
 
@@ -2041,7 +2062,7 @@ LLVMExprCodegen ASTPostIncDec::codegen(Llctx &ctx) {
   // For loading/Constants.
   auto ptr_size = ctx.mod().getDataLayout().getPointerSizeInBits();
   auto type = Type::getIntNTy(ctx.ctx(), ptr_size);
-  auto byte_type = Type::getInt8Ty(ctx.ctx());
+  auto byte_type = ctx.byte_type();
 
   int diff = (m_inc_type == IncrementType::Increment) ? 1 : -1;
 
@@ -2141,9 +2162,10 @@ LLVMExprCodegen ASTPostIncDec::codegen(Llctx &ctx) {
 }
 
 LLVMExprCodegen ASTFnCall::codegen(Llctx &ctx) {
-  // std::cout << "Processing ASTFnCall" << std::endl;
-  auto word_type = get_word_type(ctx);
-  auto ptr_type = PointerType::get(ctx.ctx(), 0);
+  ctx.debug_emit_location(get_location());
+
+  auto word_type = ctx.word_type();
+  auto ptr_type = ctx.ptr_type();
   // Functions are all implicitly variadic, but the stack frame is handled
   // by this runtime.
   auto f_type = FunctionType::get(word_type, {word_type, ptr_type}, false);
@@ -2233,7 +2255,7 @@ LLVMExprCodegen ASTFnCall::codegen(Llctx &ctx) {
   return ret;
 }
 LLVMExprCodegen ASTNumber::codegen(Llctx &ctx) {
-  // std::cout << "Processing ASTNumber" << std::endl;
+  ctx.debug_emit_location(get_location());
   // Get the target's "word" size.
   auto ptr_size = ctx.mod().getDataLayout().getPointerSizeInBits();
   // Get the LLVM repr for said word.
@@ -2251,10 +2273,10 @@ LLVMExprCodegen ASTNumber::codegen(Llctx &ctx) {
 }
 
 LLVMExprCodegen ASTByte::codegen(Llctx &ctx) {
-  // std::cout << "Processing ASTByte" << std::endl;
+  ctx.debug_emit_location(get_location());
   // NOTE: this requires llvm version > 22.
   // -- for now just use getInt8Ty
-  auto type = Type::getInt8Ty(ctx.ctx());
+  auto type = ctx.byte_type();
 
   auto val = ConstantInt::get(type, m_byte, true, false);
 
@@ -2274,7 +2296,7 @@ LLVMExprCodegen ASTByte::codegen(Llctx &ctx) {
 // ASTGlobalString within the current translation unit.
 // ASTGlobalString needs to be handled differently.
 LLVMExprCodegen ASTStringConst::codegen(Llctx &ctx) {
-  // std::cout << "Processing ASTStringConst" << std::endl;
+  ctx.debug_emit_location(get_location());
   // This creates a constant string array to be
   // emplaced in the global ".data" section
   auto data = ConstantDataArray::getString(ctx.ctx(), m_value, true);
@@ -2319,12 +2341,13 @@ LLVMExprCodegen ASTStringConst::codegen(Llctx &ctx) {
 // ** (i.e. remove ASTTwitOp and handle everything in ASTTwit.)
 // TODO: ASTTwitOp::codegen
 LLVMExprCodegen ASTTwitOp::codegen(Llctx &ctx) {
+  ctx.debug_emit_location(get_location());
   assert(false && "TODO: Finish ASTTwitOp");
 }
 
 LLVMExprCodegen ASTTernary::codegen(Llctx &ctx) {
-  // std::cout << "Processing ASTTernary" << std::endl;
-  auto type = get_word_type(ctx);
+  ctx.debug_emit_location(get_location());
+  auto type = ctx.word_type();
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
   assert(parent_fn && "A ternary can only be inside a function.");
   auto then = BasicBlock::Create(ctx.ctx(), "then", parent_fn);
@@ -2390,7 +2413,7 @@ LLVMExprCodegen ASTTernary::codegen(Llctx &ctx) {
 //    -- If these all end up returning nullptr (lol),
 //    -- then switch the function signature.
 void ASTAuto::codegen(Llctx &ctx) {
-  // std::cout << "Processing ASTAuto" << std::endl;
+  ctx.debug_emit_location(get_location());
   // -> Loop through and codegen everything
   // -> Variable declarations are statements and update the symbol tables
   // accordingly.
@@ -2405,7 +2428,7 @@ void ASTAuto::codegen(Llctx &ctx) {
 }
 
 void ASTExtern::codegen(Llctx &ctx) {
-  // std::cout << "Processing ASTExtern" << std::endl;
+  ctx.debug_emit_location(get_location());
   // NOTE: REMEMBER TO DOCUMENT THIS DECISION.
   // While it's -techincally- a use-before-declare bug if someone extern's a
   // global external before it's declared, it's more of a pain to implement
@@ -2418,7 +2441,7 @@ void ASTExtern::codegen(Llctx &ctx) {
   // scalar, Since it's assumed to be the intention. Only local and -known-
   // externs pointers will decay to their address in rvalue context. i.e.
   // use &id to get the address of a foreign/undeclared identifier.
-  auto word_type = get_word_type(ctx);
+  auto word_type = ctx.word_type();
   for (auto name : m_names) {
     // Check the extern map
     auto try_extern = ctx.get_extern(name);
@@ -2428,19 +2451,36 @@ void ASTExtern::codegen(Llctx &ctx) {
       assert(ctx.get_extern_kind(name) &&
              "No extern kind to accompany known global extern.");
       // Register its visibility.
+      //
+      // ** since this value is already grabbed by lookup,
+      //    the name is assumed to be the correct one
+      //
+      // ** if someone "externs" the same name twice,
+      //    it's just going to resolve to the same thing anyway.
+      // ** Expect this to generate a warning in the ctx (currently TODO).
       ctx.add_visible_extern(name, ExternIdKind::Local);
     } else {
       // Register a foreign identifier of type word.
       // It'll -be- a pointer and is expected to decay/cast to what it needs
       // to be to be able to use it. The bit-width is going to be the same
       // no matter what, so it's expected to be fine.
+      //
+      // ** It's unlikely to cause any collisions, but to encourage "first-use"
+      //    rules, grab the name from the generated variable.
+      //
+      // TODO: figure out whether there should be debug metadata generated here,
+      // and how to do it.
       auto foreign = ctx.mod().getOrInsertGlobal(name, word_type);
-      ctx.add_foreign(name, foreign);
+      ctx.add_foreign(foreign->getName().str(), foreign);
     }
   }
 }
+
+// TODO: if it's not necessary to emit the debug location
+// (i.e. is baked into the DIBuilder method for declaring a variable),
+// then remove this emit_location call.
 void ASTScalarVariable::codegen(Llctx &ctx) {
-  // std::cout << "Processing ASTScalarVariable" << std::endl;
+  ctx.debug_emit_location(get_location());
   // Create an alloca for a "word" at the beginning of the function block.
   // get the parent (function).
   auto fn = ctx.builder().GetInsertBlock()->getParent();
@@ -2463,10 +2503,25 @@ void ASTScalarVariable::codegen(Llctx &ctx) {
 
   // Push the alloca to the local auto symbol tables
   // -> store both the value and the kind.
-  ctx.add_auto(m_name, alloca, ExprKind::Word);
+  // ** Use the name granted to the alloca
+  //    to prevent collisions.
+  //
+  // ** Per what I can infer about similar sematics of the language
+  //    these should be "first-declare" gets used.
+  //
+  // ** It -may- be better to pass the getName().str() as a fallback argument
+  //    and only do it on name collisions in the table.
+  //
+  // ** I think it's probably wise (since this is being written in 2026)
+  //    to generate a warning -at the very least-.
+  ctx.add_auto(alloca->getName().str(), alloca, ExprKind::Word);
 }
+
+// TODO: if it's not necessary to emit the debug location
+// (i.e. is baked into the DIBuilder method for declaring a variable),
+// then remove this emit_location call.
 void ASTArrayVariable::codegen(Llctx &ctx) {
-  // std::cout << "Processing ASTArrayVariable" << std::endl;
+  ctx.debug_emit_location(get_location());
   // Create an alloca for an array of words  at the beginning of the
   // function block. get the parent (function).
   auto fn = ctx.builder().GetInsertBlock()->getParent();
@@ -2486,17 +2541,24 @@ void ASTArrayVariable::codegen(Llctx &ctx) {
 
   // Push the alloca to the local auto symbol tables
   // -> store both the value and the kind.
-  ctx.add_auto(m_name, alloca, ExprKind::Pointer);
+  // ** Use the name granted to the alloca
+  //    to prevent collisions.
+  //
+  // ** TODO: double check the specification on this and refactor accordingly.
+  ctx.add_auto(alloca->getName().str(), alloca, ExprKind::Pointer);
 }
 
+// TODO: if it's not necessary to emit the debug location
+// (i.e. is baked into the DIBuilder method for declaring a variable),
+// then remove this emit_location call.
 void ASTStringVariable::codegen(Llctx &ctx) {
-  // std::cout << "Processing ASTStringVariable" << std::endl;
+  ctx.debug_emit_location(get_location());
   // To my knowledge, llvm uses i8* for its strings, so this
   // will effectively be an i8 array.
 
   auto fn = ctx.builder().GetInsertBlock()->getParent();
   auto tmp = IRBuilder<>(&(fn->getEntryBlock()), fn->getEntryBlock().begin());
-  auto type = Type::getInt8Ty(ctx.ctx());
+  auto type = ctx.byte_type();
   auto arr_type = ArrayType::get(type, m_size + 1);
   auto alloca = tmp.CreateAlloca(arr_type, nullptr, m_name);
   // I'm not sure whether automatic strings have to be null-initialized or
@@ -2512,11 +2574,11 @@ void ASTStringVariable::codegen(Llctx &ctx) {
   auto size = ConstantInt::get(size_type, m_size + 1);
   tmp.CreateMemSet(alloca, ConstantInt::get(type, 0), size, MaybeAlign(1));
 
-  ctx.add_auto(m_name, alloca, ExprKind::BytePointer);
+  ctx.add_auto(alloca->getName().str(), alloca, ExprKind::BytePointer);
 }
 
 void ASTGoto::codegen(Llctx &ctx) {
-  // std::cout << "Processing ASTGoto" << std::endl;
+  ctx.debug_emit_location(get_location());
   auto block = ctx.get_goto_block(m_label);
   assert(block && "TODO: handle error for goto use-before-label.");
   // Create an unconditional branch (jump) to the goto block.
@@ -2533,7 +2595,7 @@ void ASTGoto::codegen(Llctx &ctx) {
 }
 
 void ASTLabel::codegen(Llctx &ctx) {
-  // std::cout << "Processing ASTLabel" << std::endl;
+  ctx.debug_emit_location(get_location());
   // Create the start of another "basic block" with insertion point,
   // then place in the Llctx for lookup.
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
@@ -2555,9 +2617,9 @@ void ASTLabel::codegen(Llctx &ctx) {
 // a scalar (i.e. Bitcast to size_t here), and then bitcast to what it needs
 // to be, higher up in the tree.
 void ASTReturn::codegen(Llctx &ctx) {
-  // std::cout << "Processing ASTReturn" << std::endl;
+  ctx.debug_emit_location(get_location());
   Value *ret_val;
-  auto type = get_word_type(ctx);
+  auto type = ctx.word_type();
   // TODO: remove the print statments from this pls.
 
   // If it's an empty return, treat it as "undefined."
@@ -2583,8 +2645,8 @@ void ASTReturn::codegen(Llctx &ctx) {
 }
 
 void ASTIf::codegen(Llctx &ctx) {
-  // std::cout << "Processing ASTIf" << std::endl;
-  auto type = get_word_type(ctx);
+  ctx.debug_emit_location(get_location());
+  auto type = ctx.word_type();
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
   assert(parent_fn && "An if statement can only appear within a function.");
 
@@ -2641,8 +2703,8 @@ void ASTIf::codegen(Llctx &ctx) {
 }
 
 void ASTFor::codegen(Llctx &ctx) {
-  // std::cout << "Processing ASTFor" << std::endl;
-  auto type = get_word_type(ctx);
+  ctx.debug_emit_location(get_location());
+  auto type = ctx.word_type();
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
   assert(parent_fn && "An if statement can only appear within a function.");
 
@@ -2706,8 +2768,8 @@ void ASTFor::codegen(Llctx &ctx) {
 //    back into the "then" body.
 //
 void ASTWhile::codegen(Llctx &ctx) {
-  // std::cout << "Processing ASTWhile" << std::endl;
-  auto type = get_word_type(ctx);
+  ctx.debug_emit_location(get_location());
+  auto type = ctx.word_type();
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
   assert(parent_fn && "An if statement can only appear within a function.");
 
@@ -2756,8 +2818,9 @@ void ASTWhile::codegen(Llctx &ctx) {
 }
 
 // Similar idea as ASTWhile, except unconditional branch back into "then".
+// TODO: test that the ASTRepeat codegen is correct pls.
 void ASTRepeat::codegen(Llctx &ctx) {
-  // std::cout << "Processing ASTRepeat" << std::endl;
+  ctx.debug_emit_location(get_location());
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
   assert(parent_fn && "A repeat block can only be in a function.");
 
@@ -2786,7 +2849,7 @@ void ASTRepeat::codegen(Llctx &ctx) {
   ctx.builder().SetInsertPoint(merge);
 }
 void ASTLoopControl::codegen(Llctx &ctx) {
-  // std::cout << "Processing ASTLoopControl" << std::endl;
+  ctx.debug_emit_location(get_location());
   // --- next/break aren't supposed to be used in loop contexts,
   // --- but it's not necessarily an error, I suppose?
   auto loop_ctx = ctx.loop_top();
@@ -2813,7 +2876,7 @@ void ASTLoopControl::codegen(Llctx &ctx) {
 // NOTE: break-select semantics  aren't part of this language, so don't push
 // a loop context.
 void ASTWordSelect::codegen(Llctx &ctx) {
-  // std::cout << "Processing ASTWordSelect" << std::endl;
+  ctx.debug_emit_location(get_location());
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
   assert(parent_fn && "No parent function in ASTWordCase.");
   // Create a merge block for -after-
@@ -2830,13 +2893,13 @@ void ASTWordSelect::codegen(Llctx &ctx) {
   if (select.kind == ExprKind::Byte) {
     // TODO: warning message emission.
     // Zext the value to a word.
-    select.val = ctx.builder().CreateZExt(select.val, get_word_type(ctx));
+    select.val = ctx.builder().CreateZExt(select.val, ctx.word_type());
     select.kind = ExprKind::Word;
   }
 
   // If it's not already a word, it's a pointer, so cast to a word.
   if (select.kind != ExprKind::Word) {
-    select.val = ctx.builder().CreatePtrToInt(select.val, get_word_type(ctx));
+    select.val = ctx.builder().CreatePtrToInt(select.val, ctx.word_type());
     select.kind = ExprKind::Word;
   }
 
@@ -2871,7 +2934,9 @@ void ASTWordSelect::codegen(Llctx &ctx) {
     ctx.builder().CreateBr(merge);
   ctx.builder().SetInsertPoint(merge);
 }
+
 void ASTWordCase::codegen(Llctx &ctx) {
+  ctx.debug_emit_location(get_location());
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
   assert(parent_fn && "No parent function in ASTWordCase.");
   auto select_ctx = ctx.select_top();
@@ -2957,7 +3022,7 @@ void ASTWordCase::codegen(Llctx &ctx) {
 //     crash, since it's OOB, but that responsibility falls on the
 //     programmer.
 void ASTStringSelect::codegen(Llctx &ctx) {
-  // std::cout << "Processing ASTStringSelect" << std::endl;
+  ctx.debug_emit_location(get_location());
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
   auto merge = BasicBlock::Create(ctx.ctx(), "sselect_merge", parent_fn);
 
@@ -2976,12 +3041,12 @@ void ASTStringSelect::codegen(Llctx &ctx) {
   if (select.kind == ExprKind::Byte) {
     // TODO: warning message emission.
     // Zext the value to a word.
-    select.val = ctx.builder().CreateZExt(select.val, get_word_type(ctx));
+    select.val = ctx.builder().CreateZExt(select.val, ctx.word_type());
     select.kind = ExprKind::Word;
   }
 
   // If it's a word, assume it to be a pointer and cast it.
-  auto ptr_type = PointerType::get(ctx.ctx(), 0);
+  auto ptr_type = ctx.ptr_type();
   if (select.kind == ExprKind::Word) {
     select.val = ctx.builder().CreateIntToPtr(select.val, ptr_type);
     select.kind = ExprKind::BytePointer;
@@ -3033,7 +3098,7 @@ void ASTStringSelect::codegen(Llctx &ctx) {
 }
 
 void ASTStringCase::codegen(Llctx &ctx) {
-  // std::cout << "Processing ASTStringCase" << std::endl;
+  ctx.debug_emit_location(get_location());
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
   assert(parent_fn && "No parent function in ASTStringCase.");
   auto select_ctx = ctx.select_top();
@@ -3098,8 +3163,8 @@ void ASTStringCase::codegen(Llctx &ctx) {
     // Create a function call to ".Equal"
     // Prep .Nargs() .Arg(n)
     auto argv_p = prep_fn_argv({s_ctx.select, cmp.val}, ctx);
-    auto word_type = get_word_type(ctx);
-    auto ptr_type = PointerType::get(ctx.ctx(), 0);
+    auto word_type = ctx.word_type();
+    auto ptr_type = ctx.ptr_type();
     auto f_type = FunctionType::get(word_type, {word_type, ptr_type}, false);
 
     // TODO: come back and change this function to whatever it gets mangled
@@ -3147,6 +3212,7 @@ void ASTStringCase::codegen(Llctx &ctx) {
   ctx.builder().SetInsertPoint(s_cmps.back());
 }
 void ASTDefaultCase::codegen(Llctx &ctx) {
+  ctx.debug_emit_location(get_location());
   // Get the select context.
   auto select_ctx = ctx.select_top();
   assert(select_ctx && "Default Case outside select statemet.");
@@ -3176,7 +3242,7 @@ void ASTDefaultCase::codegen(Llctx &ctx) {
 
 // TODO: ASTTwit::codegen
 void ASTTwit::codegen(Llctx &ctx) {
-  // std::cout << "Processing ASTTwit" << std::endl;
+  ctx.debug_emit_location(get_location());
   assert(false && "TODO: handle ASTTwit");
 }
 
@@ -3184,7 +3250,7 @@ void ASTTwit::codegen(Llctx &ctx) {
 // (written in C, still TODO).
 // The going implementation is just going to signal disable/enable.
 void ASTInterruptControl::codegen(Llctx &ctx) {
-  // std::cout << "Processing ASTInterruptControl" << std::endl;
+  ctx.debug_emit_location(get_location());
   // Get the "void" type
   auto type = Type::getVoidTy(ctx.ctx());
   FunctionCallee callee;
@@ -3201,24 +3267,24 @@ void ASTInterruptControl::codegen(Llctx &ctx) {
   // THIS MAY CHANGE -- Remember to come back to this later.
   ctx.builder().CreateCall(callee);
 }
+
 void ASTStatementList::codegen(Llctx &ctx) {
-  // std::cout << "Processing ASTStatementList" << std::endl;
+  ctx.debug_emit_location(get_location());
   for (auto &stmt : m_statements) {
     stmt->codegen(ctx);
   }
 }
+
 // I'm not sure whether to emit a specific kind of "NOP" here or
 // just skip codegen.
 // The only "NOP"s in this language are empty statements.
 // If that changes, set this to emit something like 0 xor 0
-void ASTNop::codegen(Llctx &ctx) {
-  // std::cout << "Processing ASTNop" << std::endl;
-}
+void ASTNop::codegen(Llctx &ctx) { ctx.debug_emit_location(get_location()); }
 
 // -Technically- this should "return" the value, but since it's not being used
 // it can just disappear.
 void ASTExpressionStatement::codegen(Llctx &ctx) {
-  // std::cout << "Processing ASTExpressionStatement" << std::endl;
+  ctx.debug_emit_location(get_location());
   // NOTE: if changing statement Fn signatures to just be void (likely)
   // just emit the codegen and don't do anything with the val.
   m_expr->codegen(ctx);

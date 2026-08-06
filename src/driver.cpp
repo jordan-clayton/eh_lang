@@ -111,6 +111,13 @@ bool LlvmIrDriver::generate_ir() {
   if (m_generated && m_llvm_ctx.has_main()) {
     generate_main();
   }
+
+  // If -g is supplied (generate debug symbols), assume that
+  // debugging information has been generated and needs to be finalized
+  // before emitting.
+  if (m_llvm_ctx.has_debug()) {
+    m_llvm_ctx.finalize_debug();
+  }
   return m_generated;
 }
 

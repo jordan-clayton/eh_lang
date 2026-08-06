@@ -1,11 +1,14 @@
 #pragma once
-// This is used to get the machine target triple to set the
-// data layout before generating IR.
-// Since all integers and pointers are the same width
-// --and that width is based on the target machine's pointer width,
-// this needs to be specified before emitting IR.
-// (or so I believe to be the case?).
-#include "llvm_output.hpp"
+
+// ** pain.
+// ** Most of these need to remain, otherwise there'll be a lot of "incomplete
+// type" errors
+//    that I just don't want to have to deal with.
+//
+// ** For now, build times aren't that bad, but they can probably be accelerated
+//    with a precompiled header.
+// ** It'll cut down on having to re-parse the includes waaaay faster and let
+//    all of this pragma warning nonsense be in one single spot.
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wpedantic"
 #pragma GCC diagnostic ignored "-Wunused-parameter"
@@ -20,8 +23,12 @@
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/Target/TargetMachine.h>
 #include <llvm/Target/TargetOptions.h>
+#include <llvm/TargetParser/Host.h>
 #pragma GCC diagnostic pop
+
+#include "debug_info.hpp"
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 
@@ -35,13 +42,13 @@
 // ** Add an optional LlvmDebugCtx
 // (std::optional or pointer) based on whether -g is set.
 
-namespace llvm {
-class Value;
-class Function;
-class Module;
-class LLVMContext;
-class AllocaInst;
-} // namespace llvm
+// TODO: reconsider migrating all methods (yes, even simple ones)
+// to the implementation file -> name collision logic may make them less simple,
+// lol.
+//
+// Otherwise, they should be marked "inline".
+
+using namespace llvm_dwarf;
 
 using LLVMCtx = llvm::LLVMContext;
 using LLVMBuilder = llvm::IRBuilder<>;
@@ -52,6 +59,8 @@ using LLVMAllocaInst = llvm::AllocaInst;
 using LLVMBasicBlock = llvm::BasicBlock;
 using LLVMTargetMachine = llvm::TargetMachine;
 using LLVMTargetOptions = llvm::TargetOptions;
+using LLVMType = llvm::Type;
+using LLVMPointerType = llvm::PointerType;
 
 // Loop context pair-struct for (next, break) statements.
 struct LoopContext {
@@ -130,6 +139,8 @@ struct LLVMExprCodegen {
 enum class ExternIdKind { Local, Foreign };
 
 // Proxy object to extract the IR after building.
+// Consider owning the fs::path used to generate this LlvmIr
+// ** Notes to follow at LlvmCodegenCtx.
 class LlvmIr {
 
   std::unique_ptr<LLVMCtx> m_ctx;
@@ -169,6 +180,8 @@ public:
 //     --> For OptimizationLevel Os/Oz, optsize/minsize flags should be set
 //         and handled at the function site.
 //     --> Llvm 23 removes Os/Oz completely so upgrading -will- break things.
+//
+// *** TODO: consume the fs::path once the AST is passed in via DTO.
 class LlvmCodegenCtx {
   // Insofar as I know, there needs to be 1 ctx, 1 module per
   // thread.
@@ -176,6 +189,13 @@ class LlvmCodegenCtx {
   std::unique_ptr<LLVMMod> m_module;
   std::unique_ptr<LLVMBuilder> m_builder;
   std::unique_ptr<LLVMTargetMachine> m_tm;
+
+  // CANONICAL TYPE INFORMATION
+  // - This is guaranteed by llvm to be canonical and will exist
+  //   for at least as long as this context.
+  LLVMType *m_word_type;
+  LLVMType *m_ptr_type;
+  LLVMType *m_byte_type;
 
   // GLOBAL:
   std::unordered_map<std::string, LLVMValue *> m_named_extern{};
@@ -225,63 +245,126 @@ class LlvmCodegenCtx {
   // --> upon successfully doing codegen for a main() function,
   // this needs to be set.
   // --> (redefinitions of main need to be a warning, and skipped over).
+  // --> TODO: don't skip over a second main :
+  //     Generate it and get the name that llvm uses to avoid collisions;
+  //     Use that to emplace in the function table.
+  //
+  //     ** do the same for all functions pls.
+  //        that'll give the "first use" behavior for free.
   bool m_has_main = false;
 
+  // DEBUG SYMBOLS
+  std::optional<LlvmDebugCtx> m_debug_ctx;
+
 public:
-  // TODO: either take in the compiler context with an index,
-  // or:
-  // - Take in filename as a path
-  // - Take in a boolean for "generate debug"
-  // ** if generate_debug, set a flag in the LlvmCodegenCtx
-  // ** if MacOs, warn Dwarf version 2 only.
-  // ** construct an optional LlvmDebugCtx
-  LlvmCodegenCtx(const std::string &filename) {
-    m_ctx = std::make_unique<LLVMCtx>();
-    m_module = std::make_unique<LLVMMod>(filename, *m_ctx);
-    m_builder = std::make_unique<LLVMBuilder>(*m_ctx);
+  // TODO: Once DTO/pipeline object transformation idea is a bit more mature,
+  //       look at owning the fs_path to then emplace in the LlvmIr that results
+  //       from codegen.
+  //
+  // TODO: migrate this constructor to the implementation file required for
+  // all of the debug methods.
+  //
+  // TODO: take in an enumeration for function code size--
+  // -- llvm 23 is removing Os/Oz in favour of doing size optimization at
+  // function generation sites.
+  // -- Create a function near the OptimizationLevel enum that can map to size
+  //    optimization.
 
-    // Set the target triple and data layout.
-    auto &triple = llvm_init::get_target_triple();
-    auto &target = llvm_init::get_target();
-    LLVMTargetOptions opt;
-    // TODO: return to this once it's clear what these mean, lol.
-    // --> these should probably be something stored in the CompilerContext and
-    //     modified by tack-args.
-    auto cpu = "generic";
-    auto features = "";
-
-    // I'm not 100% sure how clang does -fPIE, but PIC is fine--the linker
-    // should link as a PIE.
-    auto rm = llvm::Reloc::Model::PIC_;
-    auto tm = target.createTargetMachine(triple, cpu, features, opt, rm);
-    // Take ownership of the TargetMachine*
-    m_tm = std::unique_ptr<LLVMTargetMachine>(std::move(tm));
-
-    // Set the module's target triple.
-    m_module->setTargetTriple(triple);
-    // Set the module's data layout.
-    // Since all integers have the same width as the pointer width,
-    // this needs to be known before the IR gets generated.
-    // --and, bonus, this stuff gets pre-set before all the optimization passes
-    // and emission, so it doesn't need to be done again, as far as I know.
-    m_module->setDataLayout(m_tm->createDataLayout());
-  }
-
+  LlvmCodegenCtx(const fs::path &file_name, bool debug = false);
   auto builder() & -> LLVMBuilder & { return *m_builder; }
   auto ctx() & -> LLVMCtx & { return *m_ctx; }
   auto mod() & -> LLVMMod & { return *m_module; }
   auto mod_raw() -> LLVMMod * { return m_module.get(); }
   auto has_main() const & -> const bool & { return m_has_main; }
+  // This has to return by value.
+  auto has_debug() {
+    if (m_debug_ctx)
+      return true;
+    else
+      return false;
+  }
+
+  auto word_type() -> LLVMType * { return m_word_type; }
+  auto ptr_type() -> LLVMType * { return m_ptr_type; }
+  auto byte_type() -> LLVMType * { return m_byte_type; }
+
+  void finalize_debug() {
+    assert(m_debug_ctx &&
+           "Attempt to finalize debug information without a debug ctx.");
+    m_debug_ctx->finalize();
+  }
 
   // In lieu of a mutatable reference with has_main,
   // this function is (annoying, and) to be used to update the context,
   // upon visiting ASTFnDefn with an Eh main function.
   void alert_has_main() { m_has_main = true; }
 
+  // ** DEBUG DELEGATES **
+  // --> Easiest would be to just have the branch check in here.
+  // --> but it does get a little gnarly with the method arguments.
+  // ** I am not yet sure.
+
+  // I'm not quite sure about how this should be handled.
+  // All functions technically have the same internal type when it comes to
+  // codegen, but for debugging it will be significantly less useful.
+  //
+  // -- It -might- be better to emit a separate signature for debugging
+  //    purposes.
+  //
+  // -- Name mangling might have to be pushed further down:
+  //    -- When looking at the program with gdb/gf2, the variable names
+  //       aren't going to match the source code.
+  //
+  // ** It may be better to create a DTO that holds all parameter/variable
+  //    information
+  //
+  // ** Kaleidoscope skips a lot of complexity by restricting everything to
+  //    doubles. I cannot do this, lol.
+  //
+  void debug_prep_new_fn(const std::string &name, size_t line_no);
+  // I'm not sure whether there's a "createLocalvariable" that would necessitate
+  // this method be all that different from "createParametervariable."
+  void debug_declare_auto_var(LLVMValue *val, const std::string &arg_name,
+                              size_t line_no, ExprKind kind);
+
+  // Not quite sure if this is needed for "extern statements".
+  void debug_declare_extern_var();
+
+  // This will -definitely- be needed for global variables.
+  void debug_declare_global_var();
+
+  // ** This should all happen in the debug_prep_new_fn method.
+  //    Get rid of this method.
+  // ** Given the different calling conventions, I'm not quite sure how
+  //    this is going to end up being handled.
+  void debug_declare_param(const std::string &arg_name, size_t arg_idx,
+                           size_t line_no, ExprKind kind);
+
+  void debug_emit_location(SourceLocation *loc) {
+    if (m_debug_ctx) {
+      m_debug_ctx->emit_location(loc, builder());
+    }
+  };
+
+  // This -needs- to be accessed by ASTFnDefn (unfortunately).
+  // It needs to pop the function scope after generating the function.
+  void debug_clear_fn_scope() {
+    if (m_debug_ctx) {
+      m_debug_ctx->pop_fn_scope();
+    }
+  }
+
   void add_function(const std::string &name, LLVMFunction *fn) {
     m_named_fns[name] = fn;
   }
 
+  // TODO: these should all emit a warning if the programmer
+  // has duplicated the name of a function argument.
+  // ** These do not have their own alloca and are passed in
+  //    via an argument vector at the call site
+  // ** To ensure "first-use" rule per most of the semantics
+  // of this language, mangle the name again if there's a collision
+  // after emitting the warning.
   void add_fn_arg(const std::string &name, LLVMValue *arg) {
     m_fn_args[name] = arg;
   }

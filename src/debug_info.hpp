@@ -22,11 +22,15 @@
 // ** (there should probably be a using statement, but it's already exported in
 // <memory>).
 namespace fs = std::filesystem;
-using DICompileUnit = llvm::DICompileUnit;
-using DIBuilder = llvm::DIBuilder;
+
+// ** Look at forward-declaring the classes here and moving everything to the
+// implementation
+//    class.
+using LLVMDICompileUnit = llvm::DICompileUnit;
+using LLVMDIBuilder = llvm::DIBuilder;
 using LLVMBuilder = llvm::IRBuilder<>;
-using DIType = llvm::DIType;
-using DIScope = llvm::DIScope;
+using LLVMDIType = llvm::DIType;
+using LLVMDIScope = llvm::DIScope;
 using LLVMMod = llvm::Module;
 
 // This is just a simple pair-struct to hold the line-start and column-start
@@ -51,12 +55,12 @@ struct SourceLocation {
 
 namespace llvm_dwarf {
 class LlvmDebugCtx {
-  std::unique_ptr<DIBuilder> m_di_builder;
-  DICompileUnit *m_cu;
-  DIType *m_word_type;
-  DIType *m_ptr_type;
-  DIType *m_byte_type;
-  DIScope *m_current_scope;
+  std::unique_ptr<LLVMDIBuilder> m_di_builder;
+  LLVMDICompileUnit *m_cu;
+  LLVMDIType *m_word_type;
+  LLVMDIType *m_ptr_type;
+  LLVMDIType *m_byte_type;
+  LLVMDIScope *m_current_scope;
 
 public:
   LlvmDebugCtx() = delete;
@@ -68,7 +72,11 @@ public:
   // modern-er c++
   // -> just use a raw pointer.
   void emit_location(const SourceLocation *loc, LLVMBuilder &builder);
-  void push_fn_scope(DIScope *scope) { m_current_scope = scope; }
+  void push_fn_scope(LLVMDIScope *scope) { m_current_scope = scope; }
   void pop_fn_scope() { m_current_scope = nullptr; }
+  // TODO: implement delegate methods for:
+  // - Subprogram emission
+  // - Variable declaration.
+  void finalize();
 };
 } // namespace llvm_dwarf
