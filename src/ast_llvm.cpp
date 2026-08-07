@@ -12,29 +12,40 @@
 #include <llvm/IR/Verifier.h>
 #pragma GCC diagnostic pop
 
+// Debug metadata is emitted for:
+// - Statement lines (breakpoint location)
+// - Global variables
+// - Function decls
+// - Autovar decls
+// - Extern decls
+
+// TODO: Finish adding debug emission (calls to ctx) for:
+//       - Extern decls.
+
 // TODO: ASTTwit still needs codegen.
 // ** The node needs major refactoring, so refrain from trying to
 //    make codegen happen until that's been fixed up.
 
-// TODO: REPLACE ALL TABLE-INSERTS WITH THE LLVM GENERATED NAME TO
-// AVOID CLOBBERING/COLLISIONS.
-
-// TODO: emit location (ctx.emit_location(get_location())) at every major
-// node codegen for breakpoints.
-// ** grep "::codegen to jump to locations.
-// I'm not 100% sure whether "emit_location" has to be done before any allocas
-// ** this is only really relevant for variable decls->look into this later.
+// TODO: ** (related to problem in llvm codegen ctx)
+//       Refactor table inserts to include both the (late) mangled name +
+//       a fallback llvm StringRef in-case of collisions.
+//
+//       ** This should probably take in location data in-case of a collision
+//       to at least warn where the redefiniton happened.
+//
+//       -Right now these are handled silently, which is
+//        (for the most part) in alignment with the semantics of the language.
+//
+//       -However, most people appreciate a compiler that emits warning
+//        information, since it makes debugging easier.
+//
 
 // TODO: review control flow nodes
 // - and make sure they all have dead_bb to follow the CreateBr.
 // - Similarly, review calls to CreateBr (terminators) to make sure that
 //   insertion is happening in a new block.
 //
-// - If that's invariant, then the defensive "getTerminator()" trick
-//   is unnecessary and can just be emitted (to be removed by llvm).
-//
-
-// NOTE: llvm-23 has deprecated getTerminator() returning null pointer.
+// WHY: llvm-23 has deprecated getTerminator() returning null pointer.
 // It now hard-asserts hasTerminator() and crashes..
 // Use getTerminatorOrNull() if/when llvm 23 gets released/using llvm 23
 //
@@ -43,8 +54,15 @@
 // ** if using llvm < 23 (e.g. 22), continue using getTerminator()
 //    (and expect to crash on systems using llvm 23).
 //
-// ** If the BB termination invariant is indeed upheld by the codegen,
-//    just remove hasTerminator/getTerminator/getTerminatorOrNull.
+// ** If the BB termination invariant is indeed upheld by the codegen
+//    implementation, thenjust remove
+//    hasTerminator/getTerminator/getTerminatorOrNull.
+//
+// ** It is expected that llvm will scrub all dead_bb's
+//
+//
+// TODO: refactor all hard-assertions that aren't invariants into the
+// appropriate error or warning function once the errors module is implemented.
 
 using namespace llvm;
 
@@ -88,6 +106,14 @@ Type *get_libc_int_type(Llctx &ctx) {
 //
 //
 // For now, lookups are args -> auto -> (visible) extern -> functions
+//
+// ** It is -assumed- that most code will be written in a style that
+//    resembles the strict declaration rules (that I am not going to bother
+//    enforcing).
+//
+// ** The lookup order reflects this assumption, so I suppose that is
+//    soft enforcing of the language rule.
+//
 static std::pair<Value *, ExprKind> lookup_addr(Llctx &ctx,
                                                 const std::string &name) {
   // Function arguments
@@ -312,13 +338,23 @@ prep_fn_argv(const std::vector<Value *> &args, Llctx &ctx) {
 }
 
 // Sorting is overkill for this: just loop through and find the first element.
-// TODO: look at emitting the error message during parsing.
-// -- if done in parsing, this can break early.
-// -- That may be overstepping the language semantics though--so maybe just emit
-//    a warning and let the optimizer scrub out the dead code.
-//
 // By the grammar, it's not possible for the ASTStringCase/ASTWordCase to be
 // heterogeneous.
+//
+// *** TODO: this needs to actually place -all- default cases at the end if
+// there are more than one.
+//
+// Assuming "first-use" is how this was intended to be resolved (most likely)
+// then it should be that the first default case be the one that is the
+// "always" branch.
+//
+// The manual only mentions what to do in the case of a default case being
+// present, not what to do if there is more than one default case.
+//
+// The grammar itself permits multiple default cases, so it is unclear
+// but assumed to follow the same rules applied to functions/externs in a
+// module.
+//
 static void
 move_default_case_last(std::vector<std::unique_ptr<ASTStatement>> &cases) {
   int k = -1;
@@ -368,12 +404,13 @@ move_default_case_last(std::vector<std::unique_ptr<ASTStatement>> &cases) {
     return;
   }
 
-  // It's not an "error" but it is going to result in buggy code.
-  // Emit a warning, since hints are helpful.
   if (d_count > 1) {
     assert(false &&
            "TODO: emit a warning for multiple default cases in select.");
   }
+
+  //  This needs to do this over all possible k instead of just the first.
+  //  (see above TODO).
 
   // Take the case at index k (leave null ptr).
   auto def_c = std::move(cases[k]);
@@ -1089,12 +1126,6 @@ bool generate_main_entry_point(Llctx &ctx) {
 
 //--------------GLOBAL---------------------------------
 
-// TODO: handle name collisions by getting the function's name -from- llvm.
-// TODO: refactor the error once an errors module has been cooked up.
-// TODO: refactor this to collect function information, arguments, etc.
-//       and call "debug_prep_new_fn" from the Llctx before
-//       emitting the body of the function.
-
 void ASTFnDefn::codegen(Llctx &ctx) {
   // Clear the context to start creating a new fn.
   ctx.start_new_function();
@@ -1102,6 +1133,7 @@ void ASTFnDefn::codegen(Llctx &ctx) {
   if (is_main(m_name) && ctx.has_main()) {
     // TODO: swap this to proper error reporting
     // -> easier to do with additional location data.
+    // ** Apparently llvm's "errs()" handle is more efficient.
     std::cerr << "Multiple definitions of \"main()\"."
               << "Subsequent defintions get ignored." << std::endl;
   }
@@ -1129,6 +1161,17 @@ void ASTFnDefn::codegen(Llctx &ctx) {
   auto bb = BasicBlock::Create(ctx.ctx(), "entry", fn);
   ctx.builder().SetInsertPoint(bb);
 
+  // If we're generating debug symbols, set the subprogram in the function.
+  auto sp =
+      ctx.debug_emit_subprogram(m_name, fn->getName(), line(), m_args.size());
+
+  if (sp) {
+    fn->setSubprogram(sp);
+    // This unsets the location for prolog emission.
+    // See: kaleidoscope ch 9 for reasoning for the hack.
+    ctx.debug_emit_location(nullptr);
+  }
+
   // Name Nargs/Args -> these are to be mangled during lexing.
   // std::vector<std::string> arg_names = {"__EhNargs", "__EhArg"};
 
@@ -1145,18 +1188,30 @@ void ASTFnDefn::codegen(Llctx &ctx) {
   auto narg_alloca =
       ctx.builder().CreateAlloca(word_type, nullptr, nargs_name());
   ctx.builder().CreateStore(narg, narg_alloca);
+
   // Add "__EhNargs" to the symbol table as a named alloca
   // -> it's syntactically a stdlib call, but in-practice it's much easier
-  // to
-  //    treat as a pseudofunction that just loads the word.
+  // to treat as a pseudofunction that just loads the word.
   ctx.add_fn_arg(nargs_name(), narg_alloca);
 
+  // If there's a debug ctx, send narg to be the 1st parameter in the fn.
+  // TODO: swap nargs_name() for its de-mangled one.
+  ctx.debug_declare_alloca_param(narg_alloca, nargs_name(), 0, line());
+
+  // ** This is SSA and not an alloca **
+  // ** It's debug information has to be recorded as intrinsic **
   auto eh_arg = (fn_args.begin() + 1);
   eh_arg->setName(arg_name());
   // So, this is a pain in the bum <3
   // --The local allocas don't quite let this be as simple as planned.
   // Add to the fn_args and just catch the name on lookup.
   ctx.add_fn_arg(arg_name(), eh_arg);
+
+  // SEE: above TODO, the first "arg_name()" needs to be the de-mangled name.
+  // ** offset_from_argv has to be any negative number as a sentinel to know
+  // this is "arg."
+  // The debug intrinsic is -slightly- different.
+  ctx.debug_declare_ssa_param(eh_arg, arg_name(), 1, -1, line());
 
   // For the remaining parameters, store their GEP
   // -i.e. store the pointer-arithmetic computation so that
@@ -1168,8 +1223,7 @@ void ASTFnDefn::codegen(Llctx &ctx) {
     // I'm not actually sure if the name is -particularly- necessary, but it
     // may be handy for debugging.
     auto slot = ctx.builder().CreateInBoundsGEP(
-        word_type, eh_arg, {ConstantInt::get(word_type, i)},
-        m_args[i] + ".addr");
+        word_type, eh_arg, {ConstantInt::get(word_type, i)}, m_args[i]);
     // Create a binding in the fn_args map.
     // ** NOTE: since arguments aren't explicitly codegen'd by name,
     //    this can't pull from llvm.
@@ -1177,21 +1231,13 @@ void ASTFnDefn::codegen(Llctx &ctx) {
     // ** Expect there to be logic in the ctx to warn and do the mangling
     //    manually.
     ctx.add_fn_arg(m_args[i], slot);
-  }
 
-  // TODO: generate the debug information for the function.
-  // *** I am still -not- quite sure how to handle this.
-  // *** since arguments -can- have different (word/ptr) type, and this
-  //     information is only revealed upon (correct) use.
-  //
-  // *** I am not yet sure whether it is possible to generate debug information
-  //     that reflects the code structure instead of how it's represented
-  //     internally.
-  //
-  // ** it -is- possible to get the index, the Value*, all line information,
-  //    etc.
-  // ** It may have to be the case that all arguments are assumed to be ptr
-  //    to word.
+    // If there's a debug ctx, add the argument as SSA from the arg ptr.
+    // ** the arg_idx is + 2 to insert all parameters -after- nargs and arg.
+    // The offset_from_argv is just i.
+    ctx.debug_declare_ssa_param(eh_arg, m_args[i], i + 2, static_cast<int>(i),
+                                line());
+  }
 
   // Emit the location (if there's a debug ctx).
   // ** if there's no debug ctx, this is a nop.
@@ -1209,13 +1255,16 @@ void ASTFnDefn::codegen(Llctx &ctx) {
     ctx.builder().CreateRet(ret_val);
   }
 
+  // Pop the debug function scope (if there's a debug ctx).
+  // (Otherwise it's just a nop).
+  ctx.debug_clear_fn_scope();
+
   // Validate the function
   // ** verifyFunction returns true if it breaks llvm rules.
   //    Otherwise, it returns false.
   auto ok = !verifyFunction(*fn);
   if (!ok) {
-    // This needs to de-mangle the name before printing to stderr
-    // print out an error warning.
+    // TODO: swap this to whatever error/warning handler gets implemented.
     std::cerr << "Failed to compile function: " << m_name << std::endl;
     // I'm not sure whether this should be a hard assert.
     // Or whether it should just try and codegen as much as possible.
@@ -1223,7 +1272,6 @@ void ASTFnDefn::codegen(Llctx &ctx) {
 
   // Add the function to the named functions map
   // --> I -assume- this will be faster for lookup.
-  //
   // *** get the name from the function pointer to avoid clobbering.
   ctx.add_function(fn->getName().str(), fn);
 
@@ -1254,7 +1302,20 @@ void ASTGlobalNumber::codegen(Llctx &ctx) {
   auto g_num = new GlobalVariable(ctx.mod(), type, false,
                                   GlobalValue::ExternalLinkage, init, m_name);
 
+  // If we have a debug context, emit the metadata and bind it to g_num.
+
+  // ** Since all global variables have extern linkage, they're considered
+  // extern_visible.
+  auto gve = ctx.debug_declare_global_var(g_num, m_name, g_num->getName(),
+                                          false, line(), true);
+
+  if (gve) {
+    g_num->addDebugInfo(gve);
+  }
+
   // To avoid collisions, this needs to get the name from the LLVM value.
+  // TODO: Refactor this (fix in llctx), g_num -> getName() needs to be a
+  // fallback name in-case there's a re-declaration so a warning can be emitted.
   ctx.add_extern(g_num->getName().str(), g_num, ExprKind::Word);
 }
 
@@ -1318,7 +1379,16 @@ void ASTGlobalArray::codegen(Llctx &ctx) {
   // Initialize the global variable.
   auto g_arr = new GlobalVariable(ctx.mod(), arr_type, false,
                                   GlobalValue::ExternalLinkage, init, m_name);
-  ctx.add_extern(m_name, g_arr, ExprKind::Pointer);
+
+  auto gve = ctx.debug_declare_global_var(g_arr, m_name, g_arr->getName(), true,
+                                          line(), true);
+
+  if (gve) {
+    g_arr->addDebugInfo(gve);
+  }
+
+  // ** REMINDER: swap this back once the "fallback" mechanism is in llctx.
+  ctx.add_extern(g_arr->getName().str(), g_arr, ExprKind::Pointer);
 }
 
 // NOTE: It's a little bit clearer (and probably faster)
@@ -1366,7 +1436,15 @@ void ASTGlobalString::codegen(Llctx &ctx) {
   auto g_str = new GlobalVariable(ctx.mod(), str_type, false,
                                   GlobalValue::ExternalLinkage, data, m_name);
 
-  ctx.add_extern(m_name, g_str, ExprKind::BytePointer);
+  auto gve = ctx.debug_declare_global_var(g_str, m_name, g_str->getName(), true,
+                                          line(), true);
+
+  if (gve) {
+    g_str->addDebugInfo(gve);
+  }
+
+  // ** REMINDER: swap this back once the "fallback" mechanism is in llctx.
+  ctx.add_extern(g_str->getName().str(), g_str, ExprKind::BytePointer);
 }
 
 // This is not quite the "first-use" semantics per the language.
@@ -2432,7 +2510,7 @@ void ASTExtern::codegen(Llctx &ctx) {
   // NOTE: REMEMBER TO DOCUMENT THIS DECISION.
   // While it's -techincally- a use-before-declare bug if someone extern's a
   // global external before it's declared, it's more of a pain to implement
-  // that.
+  // that rule than it is to just push the problem down to the linker.
 
   // Instead, this will just assume its foreign--since all global variables
   // are pointer anyway.
@@ -2443,6 +2521,8 @@ void ASTExtern::codegen(Llctx &ctx) {
   // use &id to get the address of a foreign/undeclared identifier.
   auto word_type = ctx.word_type();
   for (auto name : m_names) {
+    // REMINDER*: re-mangle the name once mangling is pushed out of parsing.
+
     // Check the extern map
     auto try_extern = ctx.get_extern(name);
     if (try_extern) {
@@ -2450,6 +2530,11 @@ void ASTExtern::codegen(Llctx &ctx) {
       // A known extern also has known kind.
       assert(ctx.get_extern_kind(name) &&
              "No extern kind to accompany known global extern.");
+
+      // Since we've got a successful lookup, the variable is defined
+      // already in the module, and so it's already had its debug information
+      // attached.
+
       // Register its visibility.
       //
       // ** since this value is already grabbed by lookup,
@@ -2467,10 +2552,17 @@ void ASTExtern::codegen(Llctx &ctx) {
       //
       // ** It's unlikely to cause any collisions, but to encourage "first-use"
       //    rules, grab the name from the generated variable.
-      //
-      // TODO: figure out whether there should be debug metadata generated here,
-      // and how to do it.
+
       auto foreign = ctx.mod().getOrInsertGlobal(name, word_type);
+
+      // Generate debug information for the identifier
+      auto gve = ctx.debug_declare_foreign_var(foreign, name,
+                                               foreign->getName(), line());
+
+      if (gve) {
+        foreign->addDebugInfo(gve);
+      }
+
       ctx.add_foreign(foreign->getName().str(), foreign);
     }
   }
@@ -2479,6 +2571,9 @@ void ASTExtern::codegen(Llctx &ctx) {
 // TODO: if it's not necessary to emit the debug location
 // (i.e. is baked into the DIBuilder method for declaring a variable),
 // then remove this emit_location call.
+// *** I'm still not sure whether emit_location is just for "break-point"
+// settable,
+//     or whether the variable declaration gives that for free.
 void ASTScalarVariable::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   // Create an alloca for a "word" at the beginning of the function block.
@@ -2501,25 +2596,22 @@ void ASTScalarVariable::codegen(Llctx &ctx) {
   // Create the temp alloca.
   auto alloca = tmp.CreateAlloca(type, nullptr, m_name);
 
+  // Emit the debug declaration (if there's a debug ctx).
+  // ** These are words, so their internal debug representation is non-pointer.
+  ctx.debug_declare_auto_var(alloca, m_name, false, line(), col());
+
   // Push the alloca to the local auto symbol tables
-  // -> store both the value and the kind.
-  // ** Use the name granted to the alloca
-  //    to prevent collisions.
-  //
-  // ** Per what I can infer about similar sematics of the language
-  //    these should be "first-declare" gets used.
-  //
-  // ** It -may- be better to pass the getName().str() as a fallback argument
-  //    and only do it on name collisions in the table.
-  //
-  // ** I think it's probably wise (since this is being written in 2026)
-  //    to generate a warning -at the very least-.
+  // TODO: refactor add_auto to take in the alloca name as a fallback
+  // ** llctx needs to emit a warning on a collision.
   ctx.add_auto(alloca->getName().str(), alloca, ExprKind::Word);
 }
 
 // TODO: if it's not necessary to emit the debug location
 // (i.e. is baked into the DIBuilder method for declaring a variable),
 // then remove this emit_location call.
+// *** I'm still not sure whether emit_location is just for "break-point"
+// settable,
+//     or whether the variable declaration gives that for free.
 void ASTArrayVariable::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   // Create an alloca for an array of words  at the beginning of the
@@ -2539,11 +2631,17 @@ void ASTArrayVariable::codegen(Llctx &ctx) {
   // Create the temp alloca.
   auto alloca = tmp.CreateAlloca(arr_type, nullptr, m_name);
 
+  // Emit the debug declaration (if there's a debug ctx).
+  // ** These are arrays, so their internal debug representation is pointer.
+  ctx.debug_declare_auto_var(alloca, m_name, true, line(), col());
+
   // Push the alloca to the local auto symbol tables
   // -> store both the value and the kind.
   // ** Use the name granted to the alloca
   //    to prevent collisions.
   //
+  // TODO: refactor add_auto to take in the alloca name as a fallback
+  // ** llctx needs to emit a warning on a collision.
   // ** TODO: double check the specification on this and refactor accordingly.
   ctx.add_auto(alloca->getName().str(), alloca, ExprKind::Pointer);
 }
@@ -2551,6 +2649,9 @@ void ASTArrayVariable::codegen(Llctx &ctx) {
 // TODO: if it's not necessary to emit the debug location
 // (i.e. is baked into the DIBuilder method for declaring a variable),
 // then remove this emit_location call.
+// *** I'm still not sure whether emit_location is just for "break-point"
+// settable,
+//     or whether the variable declaration gives that for free.
 void ASTStringVariable::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   // To my knowledge, llvm uses i8* for its strings, so this
@@ -2574,6 +2675,13 @@ void ASTStringVariable::codegen(Llctx &ctx) {
   auto size = ConstantInt::get(size_type, m_size + 1);
   tmp.CreateMemSet(alloca, ConstantInt::get(type, 0), size, MaybeAlign(1));
 
+  // Emit the debug declaration (if there's a debug ctx).
+  // ** These are strings, so their internal debug representation is pointer.
+  ctx.debug_declare_auto_var(alloca, m_name, true, line(), col());
+
+  // TODO: refactor add_auto to take in the alloca name as a fallback
+  // ** llctx needs to emit a warning on a collision.
+  // ** TODO: double check the specification on this and refactor accordingly.
   ctx.add_auto(alloca->getName().str(), alloca, ExprKind::BytePointer);
 }
 

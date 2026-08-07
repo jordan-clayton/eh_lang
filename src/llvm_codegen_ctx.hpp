@@ -50,6 +50,15 @@
 
 using namespace llvm_dwarf;
 
+// NOTE: these are getting a little crusty with all the codegen/debug
+// information
+// ** They're also declared in multiple spots, which is not ideal.
+// The type information is still fine and these should take precedence
+// regardless, But it's an indication that these should probably exist within
+// some sort of single header.
+//
+// Look into organizing this a bit more nicely once the precompiled header moves
+// along.
 using LLVMCtx = llvm::LLVMContext;
 using LLVMBuilder = llvm::IRBuilder<>;
 using LLVMMod = llvm::Module;
@@ -61,6 +70,9 @@ using LLVMTargetMachine = llvm::TargetMachine;
 using LLVMTargetOptions = llvm::TargetOptions;
 using LLVMType = llvm::Type;
 using LLVMPointerType = llvm::PointerType;
+using LLVMDISubprogram = llvm::DISubprogram;
+using LLVMDIGve = llvm::DIGlobalVariableExpression;
+using LLVMStringRef = llvm::StringRef;
 
 // Loop context pair-struct for (next, break) statements.
 struct LoopContext {
@@ -300,45 +312,35 @@ public:
   void alert_has_main() { m_has_main = true; }
 
   // ** DEBUG DELEGATES **
-  // --> Easiest would be to just have the branch check in here.
-  // --> but it does get a little gnarly with the method arguments.
-  // ** I am not yet sure.
+  LLVMDISubprogram *debug_emit_subprogram(const std::string &ast_name,
+                                          LLVMStringRef link_name,
+                                          size_t line_no, size_t num_args);
 
-  // I'm not quite sure about how this should be handled.
-  // All functions technically have the same internal type when it comes to
-  // codegen, but for debugging it will be significantly less useful.
-  //
-  // -- It -might- be better to emit a separate signature for debugging
-  //    purposes.
-  //
-  // -- Name mangling might have to be pushed further down:
-  //    -- When looking at the program with gdb/gf2, the variable names
-  //       aren't going to match the source code.
-  //
-  // ** It may be better to create a DTO that holds all parameter/variable
-  //    information
-  //
-  // ** Kaleidoscope skips a lot of complexity by restricting everything to
-  //    doubles. I cannot do this, lol.
-  //
-  void debug_prep_new_fn(const std::string &name, size_t line_no);
+  void debug_declare_ssa_param(LLVMValue *arg, const std::string &arg_name,
+                               size_t arg_idx, int offset_from_argv,
+                               size_t line_no);
+
+  void debug_declare_alloca_param(LLVMAlloca *arg, const std::string &arg_name,
+                                  size_t arg_idx, size_t line_no);
+
   // I'm not sure whether there's a "createLocalvariable" that would necessitate
   // this method be all that different from "createParametervariable."
-  void debug_declare_auto_var(LLVMValue *val, const std::string &arg_name,
-                              size_t line_no, ExprKind kind);
+  void debug_declare_auto_var(LLVMAlloca *var, const std::string &var_name,
+                              bool is_pointer, size_t line_no, size_t col);
 
   // Not quite sure if this is needed for "extern statements".
-  void debug_declare_extern_var();
+  void debug_declare_extern_var(LLVMValue *var, const std::string &var_name,
+                                LLVMStringRef link_name, size_t line_no,
+                                size_t col);
 
-  // This will -definitely- be needed for global variables.
-  void debug_declare_global_var();
+  LLVMDIGve *debug_declare_global_var(LLVMValue *var,
+                                      const std::string &var_name,
+                                      LLVMStringRef link_name, bool is_pointer,
+                                      size_t line_no, bool is_extern_visible);
 
-  // ** This should all happen in the debug_prep_new_fn method.
-  //    Get rid of this method.
-  // ** Given the different calling conventions, I'm not quite sure how
-  //    this is going to end up being handled.
-  void debug_declare_param(const std::string &arg_name, size_t arg_idx,
-                           size_t line_no, ExprKind kind);
+  LLVMDIGve *debug_declare_foreign_var(LLVMValue *var,
+                                       const std::string &var_name,
+                                       LLVMStringRef link_name, size_t line_no);
 
   void debug_emit_location(SourceLocation *loc) {
     if (m_debug_ctx) {
@@ -354,10 +356,6 @@ public:
     }
   }
 
-  void add_function(const std::string &name, LLVMFunction *fn) {
-    m_named_fns[name] = fn;
-  }
-
   // TODO: these should all emit a warning if the programmer
   // has duplicated the name of a function argument.
   // ** These do not have their own alloca and are passed in
@@ -365,6 +363,17 @@ public:
   // ** To ensure "first-use" rule per most of the semantics
   // of this language, mangle the name again if there's a collision
   // after emitting the warning.
+  //
+  // ** Right now, this problem is just silently avoided,
+  //    which is -historically correct-, but makes debugging difficult.
+  //
+  // ** I think it's fine to emit a small warning about what's going to happen,
+  //    since this language's semantics are a lot different than modern
+  //    languages.
+  void add_function(const std::string &name, LLVMFunction *fn) {
+    m_named_fns[name] = fn;
+  }
+
   void add_fn_arg(const std::string &name, LLVMValue *arg) {
     m_fn_args[name] = arg;
   }
@@ -385,14 +394,6 @@ public:
     m_extern_kind[name] = kind;
   }
 
-  // If an extern identifier is defined within the module
-  // but not before its used in an extrn statement,
-  // it should still link--but its ExprKind information
-  // gets lost.
-  // --For the most part, it should be expected to still behave properly,
-  //   but implicit pointer decay in rvalue expressions will not.
-  // --If the address is required, use &id, otherwise it will assume
-  //   it's a scalar and load the pointer.
   void add_foreign(const std::string &name, LLVMValue *var) {
     m_foreign[name] = var;
   }
@@ -410,8 +411,8 @@ public:
   }
 
   void pop_loop_context() {
-    if (m_loop_context_stack.empty())
-      assert(false && "Popping empty loop context stack.");
+    assert(!m_loop_context_stack.empty() &&
+           "Popping empty loop context stack.");
     m_loop_context_stack.pop_back();
   }
 
@@ -420,14 +421,13 @@ public:
   }
 
   void update_select_context_current_case(int case_no) {
-    if (m_select_stack.empty())
-      assert(false && "Updating select context case with empty stack.");
+    assert(!m_select_stack.empty() &&
+           "Updating select context case with empty stack.");
     m_select_stack.back().case_no = case_no;
   }
 
   void pop_select_context() {
-    if (m_select_stack.empty())
-      assert(false && "Popping empty select context stack.");
+    assert(!m_select_stack.empty() && "Popping empty select context stack.");
 
     m_select_stack.pop_back();
   }
@@ -502,17 +502,6 @@ public:
     }
   }
 
-  // The idea here is to dereference and branch based on the storage kind to
-  // know where to check.
-  // Word -> get_extern
-  // Fn -> check if it's in named functions;
-  //   if not, generate an external linkage.
-  //   Eh functions always have only two arguments (.Nargs, and .Arg),
-  //     and thus should be very simple.
-  //   (no header required, since this wasn't thing in Eh).
-  //
-  //   C functions are to be handled--there's a lot that can be done via
-  //   type punning, but C's explicit typing makes this a lot more difficult.
   ExternIdKind *visible_extern_kind(const std::string &name) {
     auto it = m_visible_extern.find(name);
     if (it != m_visible_extern.end()) {

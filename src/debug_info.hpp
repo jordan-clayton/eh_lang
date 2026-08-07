@@ -31,7 +31,15 @@ using LLVMDIBuilder = llvm::DIBuilder;
 using LLVMBuilder = llvm::IRBuilder<>;
 using LLVMDIType = llvm::DIType;
 using LLVMDIScope = llvm::DIScope;
+using LLVMDIFile = llvm::DIFile;
 using LLVMMod = llvm::Module;
+using LLVMValue = llvm::Value;
+using LLVMDISubprogram = llvm::DISubprogram;
+using LLVMDISubroutineType = llvm::DISubroutineType;
+using LLVMValue = llvm::Value;
+using LLVMAlloca = llvm::AllocaInst;
+using LLVMStringRef = llvm::StringRef;
+using LLVMDIGve = llvm::DIGlobalVariableExpression;
 
 // This is just a simple pair-struct to hold the line-start and column-start
 // from the parser.
@@ -59,8 +67,13 @@ class LlvmDebugCtx {
   LLVMDICompileUnit *m_cu;
   LLVMDIType *m_word_type;
   LLVMDIType *m_ptr_type;
+  // NOTE: this can probably disappear,
+  // bytes get cast to words.
   LLVMDIType *m_byte_type;
+  LLVMDIFile *m_unit;
   LLVMDIScope *m_current_scope;
+
+  LLVMDISubroutineType *create_fn_type(size_t num_args);
 
 public:
   LlvmDebugCtx() = delete;
@@ -74,9 +87,31 @@ public:
   void emit_location(const SourceLocation *loc, LLVMBuilder &builder);
   void push_fn_scope(LLVMDIScope *scope) { m_current_scope = scope; }
   void pop_fn_scope() { m_current_scope = nullptr; }
-  // TODO: implement delegate methods for:
-  // - Subprogram emission
-  // - Variable declaration.
+
+  // Fn-Name is the "name" that lives in the AST
+  // link_name is the mangled name -> pull this from the llvm function
+  // object.
+  LLVMDISubprogram *emit_subprogram(const std::string &fn_name,
+                                    LLVMStringRef link_name, size_t line_no,
+                                    size_t num_args);
+
+  // NOTE: use -1 as offset_from_argv to indicate the "arg" variable.
+  void declare_ssa_param(LLVMValue *arg, const std::string &arg_name,
+                         size_t arg_idx, int offset_from_argv, size_t line_no,
+                         LLVMBuilder &ir_builder);
+
+  void declare_alloca_param(LLVMAlloca *arg, const std::string &arg_name,
+                            size_t arg_idx, size_t line_no,
+                            LLVMBuilder &ir_builder);
+
+  void declare_alloca_local(LLVMAlloca *var, const std::string &var_name,
+                            bool is_pointer, size_t line_no, size_t col,
+                            LLVMBuilder &ir_builder);
+
+  LLVMDIGve *declare_global_var(LLVMValue *var, const std::string &var_name,
+                                LLVMStringRef link_name, bool is_pointer,
+                                size_t line_no, bool is_extern_visible);
+
   void finalize();
 };
 } // namespace llvm_dwarf

@@ -3,7 +3,6 @@
 ## Warnings/Errors/DWARF:
 - Debug symbols are TODO.
 - Errors/warnings in-general require major cleanup.
-- Expect that some form of de-mangling/symbol substitution is implemented to reduce confusion.
 
 
 ## Twit(...) inline assembly:

@@ -51,15 +51,80 @@ LlvmCodegenCtx::LlvmCodegenCtx(const fs::path &file_name, bool debug) {
   m_ptr_type = PointerType::get(*m_ctx, 0);
 }
 
-// I'm not quite sure whether this should purely be a delegate method
-// ** if that's the case, move the definition back to the header if it's simple.
-void debug_prep_new_fn(const std::string &name, size_t line_no) {}
-void debug_declare_auto_var(LLVMValue *val, const std::string &arg_name,
-                            size_t line_no, ExprKind kind) {}
+LLVMDISubprogram *
+LlvmCodegenCtx::debug_emit_subprogram(const std::string &ast_name,
+                                      LLVMStringRef link_name, size_t line_no,
+                                      size_t num_args) {
 
-void debug_declare_extern_var() {}
+  if (!m_debug_ctx) {
+    return nullptr;
+  }
 
-void debug_declare_global_var() {}
+  return m_debug_ctx->emit_subprogram(ast_name, link_name, line_no, num_args);
+}
 
-void debug_declare_param(const std::string &arg_name, size_t arg_idx,
-                         size_t line_no, ExprKind kind) {}
+void LlvmCodegenCtx::debug_declare_ssa_param(LLVMValue *arg,
+                                             const std::string &arg_name,
+                                             size_t arg_idx,
+                                             int offset_from_argv,
+                                             size_t line_no) {
+  if (m_debug_ctx) {
+    m_debug_ctx->declare_ssa_param(arg, arg_name, arg_idx, offset_from_argv,
+                                   line_no, builder());
+  }
+}
+
+void LlvmCodegenCtx::debug_declare_alloca_param(AllocaInst *arg,
+                                                const std::string &arg_name,
+                                                size_t arg_idx,
+                                                size_t line_no) {
+
+  if (m_debug_ctx) {
+    m_debug_ctx->declare_alloca_param(arg, arg_name, arg_idx, line_no,
+                                      builder());
+  }
+}
+
+void LlvmCodegenCtx::debug_declare_auto_var(AllocaInst *var,
+                                            const std::string &var_name,
+                                            bool is_pointer, size_t line_no,
+                                            size_t col) {
+  if (m_debug_ctx) {
+    m_debug_ctx->declare_alloca_local(var, var_name, is_pointer, line_no, col,
+                                      builder());
+  }
+}
+
+void LlvmCodegenCtx::debug_declare_extern_var(Value *var,
+                                              const std::string &var_name,
+                                              LLVMStringRef link_name,
+                                              size_t line_no, size_t col) {}
+
+// Technically is_extern_visible is always true (afaik),
+// for this language, so this could probably just be removed from the signature
+// and call sites.
+DIGlobalVariableExpression *LlvmCodegenCtx::debug_declare_global_var(
+    Value *var, const std::string &var_name, LLVMStringRef link_name,
+    bool is_pointer, size_t line_no, bool is_extern_visible) {
+
+  if (!m_debug_ctx) {
+    return nullptr;
+  }
+  return m_debug_ctx->declare_global_var(var, var_name, link_name, is_pointer,
+                                         line_no, is_extern_visible);
+}
+
+DIGlobalVariableExpression *LlvmCodegenCtx::debug_declare_foreign_var(
+    Value *var, const std::string &var_name, LLVMStringRef link_name,
+    size_t line_no) {
+
+  if (!m_debug_ctx) {
+    return nullptr;
+  }
+
+  // It's the same function as a known global variable,
+  // except it's always assumed to be non-pointer (i.e. word type),
+  // and it's always extern visible.
+  return m_debug_ctx->declare_global_var(var, var_name, link_name, false,
+                                         line_no, true);
+}
