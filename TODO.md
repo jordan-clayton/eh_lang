@@ -1,10 +1,7 @@
 # TODO:
 ## Name Mangling Refactor (eh_mangle namespace):
- - Move mangling out of parsing and call mangling functions during codegen
- - Move to_lowercase out of lexing and move into mangling routines.
- - Fix all is_main/is_arg/etc to check for canonical, spelled, representations instead of mangled ones
- - Write simple arg_canonical_name()/narg_canonical_name() to call for debug symbols to avoid hard-coding.
-
+- Consider only prefixing stdlib/function identifiers.
+- Test additional dot-substitution
 
 ## Errors (create a namespace for this):
 ### REQUIRES: to be reasoned through in full

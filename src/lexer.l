@@ -1,49 +1,10 @@
-/* NOTE: flex will copy any valid comment it sees into the generated.hpp
-   Any of the following locations with a C-style multi-line comment are valid:
-   - Code blocks
-   - In the rules section on a newline with one or more whitespace chars.
-   - *directly* after a regex in the rules section.
-   - Inside the flex code block that follows a rule.
-   - After a flex code block.
-   - User code section
-   - State Definitions Section, but not on the %options line
-
-   Rule of thumb:  Newline + any number of whitespaces is fine for a comment.
-   TODO: delete this top-level comment onces the lexer is done.
-   (or replace it with some sort of meaningful text.)
-   TODO TWICE: remove all the "learning" comments once the lexer is done.
-   ** or don't? It doesn't really matter--everything gets stripped out anyway.
-
-   For now, since I'm very new to flex, the in-file comments are 
-   a gentle reminder.
-
-   SEE: https://docs.jade.fyi/gnu/flex.html#Comments-in-the-Input
-   (Also, thanks Jade, you're rad!).
-    
-    TODO: introduce actual name-mangling of Eh functions.
-    C stdlib functions should retain their c_prefix (since I don't want to tag).
-    Mangle .Args(n) to .Args[n] and .Nargs() to .Nargs
-    --It'll make implementing the function call conventions
-      -much- more easy.
-
-    Putchar and getchar can still call libc;
-    they just need a wrapper Eh function -- which is the easiest way to
-    send libc functions as callable function pointers to any Eh code.
-
-*/
 %{
 
-  #include<cassert>
   #include<string>
+  /* TODO: swap this to the errors module once written */
   #include<iostream>
-  #include<algorithm>
-  #include<cctype>
-
   #include "parser.hpp"
-  /* This is just going to check for stdlib-like identifiers. 
-     The name mangling proper happens in parsing. 
-  */
-  #include "name_mangling.hpp"
+
   /* This has to match the signature defined in parser.y 
      From what I can find, generating the bridge can be a little unwieldy, 
      and this will make it such that it's easier to
@@ -52,34 +13,19 @@
      NOTE: ParserDriver doesn't need to be exposed to the lexer for any reason,
      I don't think -> TODO: try removing it.
   */
+  
   #define YY_DECL yy::Parser::symbol_type yylex(yyscan_t yyscanner, yy::location& loc, class ParserDriver& driver)
   
-    /* Per this lovely example: 
-     https://github.com/sunxfancy/flex-bison-examples/blob/master/elite2/lexer.l
-     I am assuming it's because of the c-flex and cpp bison that these have to be done
-     to avoid getting gnarly c/c++ weirdness.
-     (Plus, less refactoring (yay).
-    */
   #define YY_USER_ACTION loc.columns(yyleng);
   #define yyterminate() return Parser::make_YYEOF(loc)
   #define IDENTIFIER_LIMIT 32
 
   using namespace yy;
   using token = yy::Parser::token;
-   /* I believe these are for string-literal tokens?
-      I might just remove.
-
-      symbol_type (token, loc) is a valid constructor and can be used
-      for token literals.
-
-      but use Parser::make_T(yytext, loc)
-          or make_T(data, loc) for non-string types
-   */
   using token_type = yy::Parser::token_type;
 
   #define TOKEN(T) Parser::symbol_type( token::T, loc )
   #define DATA_TOKEN(T, D) Parser::make_##T(D, loc)
-  /* Any further forward decls should go in this block here.*/
   std::string replace_escape_chars(const std::string& in_str);
 %}
 
@@ -100,13 +46,6 @@ OCTAL_DIGIT [0-7]
 HEX_DIGIT [0-9a-fA-F]
 LETTER [a-zA-Z]
 PUNCT [-!"\#$%&'()+,./:;<=>?@\[\\\]^_`{|}~]
- /*NOTE: printable-ascii is defined to lack the * character, specificially
-   in the specification. 
-   NOTE TWICE: byte-literals are going to have explicit regexes
-   to accommodate historical/modern toggling.
-
-   NOTE TWICE: Flex has a set-difference operator.
-   */
 PRINTABLE_ASCII ([[:alnum:]]|{PUNCT})
  /*Defined to be the union of LETTER and {., _}*/
 ALPHA_CHARACTER ([\._]|{LETTER})
@@ -121,22 +60,7 @@ ALPHA_CHARACTER ([\._]|{LETTER})
   /* Rules Section: regexpr rules start at the first column of a new line*/
 
 "\\".*\n {
-        /* Single line Comments are indicated by the '\' character.
-          I'm not sure yet whether flex will freak out with 
-          \n and other modern escaped characters--the might
-          just work out of the box?
-
-          I'm not yet decided on whether '\t' and similar
-          appearances should actually be escaped
-            -- so far as I know, no "eh" code exists on the public internet.
-               but, if it does, I think this compiler should
-               properly handle legacy code.
-
-            -- I'm considering exposing a "historical/modern/hybrid" toggle
-               to the compiler context -> and this shall, at some point,
-               be exposed to the lexer/parser combo.
-
-        */  
+          /* Single line comments: from \ up to the next newline */
         }
 
 \'[^\']\' {
@@ -156,18 +80,15 @@ ALPHA_CHARACTER ([\._]|{LETTER})
      case '\n':
      case '\t':
      case '\r':
-     /* I'm not sure whether trying to catch EOF \e is smart here.
-        Neither for the null byte, but this still has yet to be tested.
-     */
      case '\0':
      /* TODO: other control characters.*/
       {
+        // TODO: swap this over to the error module once impemented.
         std::cerr << loc << ": " << "INVALID MODERN CONTROL CHARACTER " << "\\"<< ch <<" "<< std::endl;
         yyterminate();
       }
       default: break;
    }
-
 
    return DATA_TOKEN(CHARACTER, ch);
 
@@ -179,7 +100,6 @@ ALPHA_CHARACTER ([\._]|{LETTER})
       case 'n':break;
       case 't':{modern = '\t'; break;}
       case 'r':{modern = '\r'; break;}
-      /* I'm not sure whether this will cause a problem or not. */
       case '0':{modern = '\0'; break;}
       case 'e':{modern = EOF; break;}
       /*TODO: add remaining control characters.*/
@@ -257,21 +177,20 @@ ALPHA_CHARACTER ([\._]|{LETTER})
 ","                 {return TOKEN(COMMA);}
 
 
-\"[^\"]*\"  { /*This is a string literal.
-                At the moment replace_escape_chars doesn't do a proper
-                swap (replace *t with \t and \ch.* with \\ch.*).
-
-                TODO: update this comment once escape characters are handled.
-                
-                NOTE: yytext -keeps- quotation marks as literals.
-                replace_escape_chars will drop the last quotation mark for free,
-                but it will not prune the first one, so the substr has to be from
-                yytext[1]
-                */
+\"[^\"]*\"  { 
+  /*This is a string literal.
+  - Legal escape characters prefixed with *ch get replaced with \ch
+  - Backslashes get escaped.
   
-                std::string string_const = replace_escape_chars(&yytext[1]);
-                
-                return DATA_TOKEN(STRING_CONST, string_const);
+  NOTE: yytext -keeps- quotation marks as literals.
+  replace_escape_chars will drop the last quotation mark for free,
+  but it will not prune the first one, so the substr has to be from
+  yytext[1]
+  */
+  
+  std::string string_const = replace_escape_chars(&yytext[1]);
+  
+  return DATA_TOKEN(STRING_CONST, string_const);
 
 }
  
@@ -292,29 +211,12 @@ ALPHA_CHARACTER ([\._]|{LETTER})
    /* Create a string from yytext. */
    std::string identifier{yytext};
    if (identifier.size() > IDENTIFIER_LIMIT){
+   /* TODO: swap this out with the proper error function once errors module finished. */
      std::cerr << loc << ": " << "INVALID IDENTIFIER SIZE: " << identifier.size()
       << "Must be lower than " << IDENTIFIER_LIMIT << std::endl;
       yyterminate();
    }
-    
-   /* There's no escape characters to swap
-      per the grammar, so just transform to_lower. 
-      Eh identifiers are case-insensitive. 
-
-      --Except for stdlib identifiers.
-      - Anything known to be part of the Eh Stdlib are currently mapped.
-      - Anything dot-prefixed are assumed to be part of Eh Stdlib or Thoth,
-        and are treated as "don't lowercase"
-      
-      - All identifiers get mangled according to the scheme in name_mangling.hpp
-   */
    
-   if (!eh_mangle::in_stdlib(identifier)) {
-     std::transform(identifier.begin(), identifier.end(), identifier.begin(), [](unsigned char c) {
-       return std::tolower(c);
-     });
-   }
-    
    return DATA_TOKEN(IDENTIFIER, identifier);
 
 }
@@ -349,7 +251,10 @@ ${HEX_DIGIT}+ {
           
 [[:space:]] { /* Eat whitespace */ }
 
-.       {std::cerr << loc << ": " << "Unknown token!" << " " << yytext << std::endl; yyterminate();}
+.       { 
+  /* TODO: this needs to call the appropriate error function once implemented. */
+  std::cerr << loc << ": " << "Unknown token!" << " " << yytext << std::endl; yyterminate();
+}
 
 %%
 
@@ -411,13 +316,12 @@ std::string replace_escape_chars(const std::string& in_str){
              break;
             }
         }
-
-        /* TODO: modern ascii \escape_char replacement.
-           These need an additional \\ added to them.
-           --> this needs to call a boolean-function to switch
-           on the characters or incur a giant if-else ladder
-        */
-      } else {
+      } else if (ch == '\\'){
+        /* Add an additional \ to escape the backslash. */
+        replaced.push_back(ch);
+        replaced.push_back(ch);
+      }
+      else {
         replaced.push_back(ch);
       } 
   }

@@ -1,4 +1,5 @@
 #include "name_mangling.hpp"
+#include <algorithm>
 #include <unordered_map>
 
 namespace eh_mangle {
@@ -11,7 +12,6 @@ const char *disable = "__EhDisable";
 
 // Per the current mangling scheme, "main" is going to end up looking like this
 const char *main = "_Ehmain";
-
 const char *nargs_name() { return nargs; }
 const char *arg_name() { return arg; }
 const char *equal_name() { return equal; }
@@ -22,14 +22,17 @@ const char *main_name() { return main; }
 // For now, all stdlib identifiers are just going to be dundered.
 static std::unordered_map<std::string, std::string> std_ids{
     // NOTE: these need to map with whatever exists in the C stdlib.
-    {".Equal", equal},
+    {".equal", equal},
     {"putchar", "__Ehputchar"},
     {"getchar", "__Ehgetchar"},
     {"printf", "__Ehprintf"},
-    {".Nargs", nargs},
-    {".Arg", arg}
+    {".nargs", nargs},
+    {".arg", arg}
     // Any additional known \.Prefixed identifiers, e.g. ".TimeVec"
 };
+
+// I'm not quite sure if this function had much use other than in the lexer to
+// avoid pre-casing identifiers. If that's the case, just remove this function.
 
 // "In-stdlib => either in known std_ids,
 // or it's got a dot prefix.
@@ -39,6 +42,8 @@ bool in_stdlib(const std::string &identifier) {
   if (std_ids.find(identifier) != std_ids.end())
     return true;
 
+  // This is technically not necessarily true, but it's assumed to be since
+  // Eh and Thoth both dot-prefixed any system/stdlib identifiers.
   if (identifier.size() > 1 && identifier[0] == '.') {
     return true;
   }
@@ -71,7 +76,7 @@ bool swap_if_stdlib(std::string &identifier) {
   return false;
 }
 
-// Dot prefixed identifiers need an additional underscore.
+// Dot prefixed identifiers need an additional underscore in-front.
 bool swap_dot_prefix(std::string &identifier) {
   // .A is the smallest Thoth/Eh stdlib prefix.
   if (identifier.size() < 2) {
@@ -88,6 +93,29 @@ bool swap_dot_prefix(std::string &identifier) {
 
 void mangle_name(std::string &identifier) {
 
+  // First, make the identifier lowercase;
+  // all eh identifiers are case-insensitive.
+  std::transform(identifier.begin(), identifier.end(), identifier.begin(),
+                 [](unsigned char c) { return std::tolower(c); });
+
+  // If identifiers contain additional dots, they need to be replaced with a
+  // dunder to prevent issues with linking.
+  if (identifier.size() > 2) {
+    std::string tmp;
+    tmp.reserve(identifier.size());
+    tmp.push_back(identifier[0]);
+    for (auto it = identifier.begin() + 1; it != identifier.end(); it++) {
+      auto c = *it;
+      if (c == '.') {
+        tmp.push_back('_');
+        tmp.push_back('_');
+      } else {
+        tmp.push_back(c);
+      }
+    }
+    identifier = tmp;
+  }
+
   // If it's a known stdlib identifier
   // swap and return early.
   if (swap_if_stdlib(identifier)) {
@@ -96,7 +124,6 @@ void mangle_name(std::string &identifier) {
   if (strip_ffi_prefix(identifier)) {
     return;
   }
-
   if (swap_dot_prefix(identifier)) {
     return;
   }
@@ -105,9 +132,38 @@ void mangle_name(std::string &identifier) {
   identifier = "_Eh" + identifier;
 }
 
-// For now, these are going to work on the mangled names.
-bool is_nargs(const std::string &identifier) { return identifier == nargs; }
-bool is_arg(const std::string &identifier) { return identifier == arg; }
-bool is_main(const std::string &identifier) { return identifier == main; }
+// TODO: grep all of these uses in codegen and parsing to make sure the updated
+// uses are correct. .Nargs/.nargs/.nArGs, etc.
+bool is_nargs(const std::string &identifier) {
+  return case_insensitive_string_compare(identifier, ".nargs");
+}
+bool is_arg(const std::string &identifier) {
+  return case_insensitive_string_compare(identifier, ".arg");
+}
+
+bool is_main(const std::string &identifier) {
+  return case_insensitive_string_compare(identifier, "main");
+}
+
+bool is_ptr_cast(const std::string &identifier) {
+  return case_insensitive_string_compare(identifier, ".ptr");
+}
+bool is_word_cast(const std::string &identifier) {
+  return case_insensitive_string_compare(identifier, ".wrd");
+}
+
+bool case_insensitive_string_compare(const std::string &s1,
+                                     const std::string &s2) {
+  if (!(s1.size() == s2.size())) {
+    return false;
+  }
+  for (size_t i = 0; i < s1.size(); ++i) {
+    if (std::tolower(s1[i]) != std::tolower(s2[i])) {
+      return false;
+    }
+  }
+
+  return true;
+}
 
 } // namespace eh_mangle

@@ -129,7 +129,7 @@ static std::pair<Value *, ExprKind> lookup_addr(Llctx &ctx,
       //
       // NOTE: This name is not concretely settled yet
       // --> a name-mangling scheme has not yet been implemented.
-      if (is_arg(name))
+      if (name == arg_name())
         kind = ExprKind::Pointer;
 
       return {var, kind};
@@ -452,7 +452,10 @@ static LLVMExprCodegen binop_assignment(ASTExpr &lhs, ASTExpr &rhs,
   } else {
     // Otherwise, we have to perform a symbol lookup.
     auto &node = static_cast<ASTVariableExpr &>(lhs);
-    auto pair = lookup_addr(ctx, node.name());
+    std::string id{node.name()};
+    eh_mangle::mangle_name(id);
+
+    auto pair = lookup_addr(ctx, id);
     // At some point these are expected to be transformed into proper
     // warning-to-exit functions.
     assert(pair.second != ExprKind::Unknown &&
@@ -1129,7 +1132,6 @@ bool generate_main_entry_point(Llctx &ctx) {
 void ASTFnDefn::codegen(Llctx &ctx) {
   // Clear the context to start creating a new fn.
   ctx.start_new_function();
-
   if (is_main(m_name) && ctx.has_main()) {
     // TODO: swap this to proper error reporting
     // -> easier to do with additional location data.
@@ -1138,13 +1140,17 @@ void ASTFnDefn::codegen(Llctx &ctx) {
               << "Subsequent defintions get ignored." << std::endl;
   }
 
+  // Copy the name before mangling.
+  std::string fn_name{m_name};
+  eh_mangle::mangle_name(fn_name);
+
   auto word_type = ctx.word_type();
   auto ptr_type = ctx.ptr_type();
   auto f_type = FunctionType::get(word_type, {word_type, ptr_type}, false);
 
   // Create the function prototype
   auto fn =
-      Function::Create(f_type, Function::ExternalLinkage, m_name, ctx.mod());
+      Function::Create(f_type, Function::ExternalLinkage, fn_name, ctx.mod());
 
   // NOTE: fn -> addAttribute(Attribute::MustProgress); can be used
   // to get the optimizer to scrub infinite loops/gotos.
@@ -1195,7 +1201,8 @@ void ASTFnDefn::codegen(Llctx &ctx) {
   ctx.add_fn_arg(nargs_name(), narg_alloca);
 
   // If there's a debug ctx, send narg to be the 1st parameter in the fn.
-  // TODO: swap nargs_name() for its de-mangled one.
+  // It's fine if __EhArg, __EhNargs are both in their mangled form.
+  // They're added as additional parameters in the function.
   ctx.debug_declare_alloca_param(narg_alloca, nargs_name(), 0, line());
 
   // ** This is SSA and not an alloca **
@@ -1207,7 +1214,6 @@ void ASTFnDefn::codegen(Llctx &ctx) {
   // Add to the fn_args and just catch the name on lookup.
   ctx.add_fn_arg(arg_name(), eh_arg);
 
-  // SEE: above TODO, the first "arg_name()" needs to be the de-mangled name.
   // ** offset_from_argv has to be any negative number as a sentinel to know
   // this is "arg."
   // The debug intrinsic is -slightly- different.
@@ -1222,19 +1228,23 @@ void ASTFnDefn::codegen(Llctx &ctx) {
   for (size_t i = 0; i < m_args.size(); ++i) {
     // I'm not actually sure if the name is -particularly- necessary, but it
     // may be handy for debugging.
+
+    // Mangle the name for codegen.
+    std::string arg_id{m_args[i]};
+    eh_mangle::mangle_name(arg_id);
+
     auto slot = ctx.builder().CreateInBoundsGEP(
-        word_type, eh_arg, {ConstantInt::get(word_type, i)}, m_args[i]);
+        word_type, eh_arg, {ConstantInt::get(word_type, i)}, arg_id);
     // Create a binding in the fn_args map.
-    // ** NOTE: since arguments aren't explicitly codegen'd by name,
-    //    this can't pull from llvm.
-    //
-    // ** Expect there to be logic in the ctx to warn and do the mangling
-    //    manually.
-    ctx.add_fn_arg(m_args[i], slot);
+    // ** the fallback_name should be accessible from slot -> getName()
+    ctx.add_fn_arg(arg_id, slot);
 
     // If there's a debug ctx, add the argument as SSA from the arg ptr.
     // ** the arg_idx is + 2 to insert all parameters -after- nargs and arg.
     // The offset_from_argv is just i.
+
+    // ** use m_args[i] as the name here, since we want the debugging info to
+    // reflect the code as written.
     ctx.debug_declare_ssa_param(eh_arg, m_args[i], i + 2, static_cast<int>(i),
                                 line());
   }
@@ -1272,7 +1282,9 @@ void ASTFnDefn::codegen(Llctx &ctx) {
 
   // Add the function to the named functions map
   // --> I -assume- this will be faster for lookup.
-  // *** get the name from the function pointer to avoid clobbering.
+  // *** When ctx is updated:
+  // *** Use local variable fn_name as the first argument.
+  // *** use fn -> getName() for the fallback argument.
   ctx.add_function(fn->getName().str(), fn);
 
   // Update the ctx if this module's name is an Eh "main"
@@ -1281,9 +1293,6 @@ void ASTFnDefn::codegen(Llctx &ctx) {
   }
 }
 
-// TODO: look up how to do DIBuilder stuff for global variables.
-// *** I believe location data is baked into the method call to generate
-//     variable metadata.
 void ASTGlobalNumber::codegen(Llctx &ctx) {
   // Generate the codegen for the value.
   auto data = m_initial_value->codegen(ctx);
@@ -1298,9 +1307,14 @@ void ASTGlobalNumber::codegen(Llctx &ctx) {
   // this data can only be ConstantInt or GlobalVariable; both of which are
   // constant.
   Constant *init = static_cast<Constant *>(data.val);
+
+  // Mangle the identifier name.
+  std::string id{m_name};
+  eh_mangle::mangle_name(id);
+
   // Create the global variable
   auto g_num = new GlobalVariable(ctx.mod(), type, false,
-                                  GlobalValue::ExternalLinkage, init, m_name);
+                                  GlobalValue::ExternalLinkage, init, id);
 
   // If we have a debug context, emit the metadata and bind it to g_num.
 
@@ -1316,6 +1330,7 @@ void ASTGlobalNumber::codegen(Llctx &ctx) {
   // To avoid collisions, this needs to get the name from the LLVM value.
   // TODO: Refactor this (fix in llctx), g_num -> getName() needs to be a
   // fallback name in-case there's a re-declaration so a warning can be emitted.
+  // ** use "id"
   ctx.add_extern(g_num->getName().str(), g_num, ExprKind::Word);
 }
 
@@ -1377,8 +1392,12 @@ void ASTGlobalArray::codegen(Llctx &ctx) {
 
   Constant *init = ConstantArray::get(arr_type, arr_values);
   // Initialize the global variable.
+  //
+  // Mangle the identifier name.
+  std::string id{m_name};
+  eh_mangle::mangle_name(id);
   auto g_arr = new GlobalVariable(ctx.mod(), arr_type, false,
-                                  GlobalValue::ExternalLinkage, init, m_name);
+                                  GlobalValue::ExternalLinkage, init, id);
 
   auto gve = ctx.debug_declare_global_var(g_arr, m_name, g_arr->getName(), true,
                                           line(), true);
@@ -1388,6 +1407,7 @@ void ASTGlobalArray::codegen(Llctx &ctx) {
   }
 
   // ** REMINDER: swap this back once the "fallback" mechanism is in llctx.
+  // ** use "id" for the given name, g_arr -> getName() as the fallback.
   ctx.add_extern(g_arr->getName().str(), g_arr, ExprKind::Pointer);
 }
 
@@ -1433,8 +1453,12 @@ void ASTGlobalString::codegen(Llctx &ctx) {
   auto data = ConstantDataArray::getString(ctx.ctx(), str, false);
   auto str_type = data->getType();
 
+  // Mangle the identifier name.
+  std::string id{m_name};
+  eh_mangle::mangle_name(id);
+
   auto g_str = new GlobalVariable(ctx.mod(), str_type, false,
-                                  GlobalValue::ExternalLinkage, data, m_name);
+                                  GlobalValue::ExternalLinkage, data, id);
 
   auto gve = ctx.debug_declare_global_var(g_str, m_name, g_str->getName(), true,
                                           line(), true);
@@ -1460,10 +1484,14 @@ LLVMExprCodegen ASTGlobalIdentifier::codegen(Llctx &ctx) {
 
   // These are all guaranteed to be Constant*, so they can be cast and then
   // PtrToInt in global arrays.
-  auto val = ctx.get_extern(m_name);
+  // Mangle the identifier name first.
+  std::string id{m_name};
+  eh_mangle::mangle_name(id);
+
+  auto val = ctx.get_extern(id);
   if (!val) {
     // Try the function table.
-    val = ctx.get_function(m_name);
+    val = ctx.get_function(id);
   }
 
   assert(val && "TODO: handle proper error message for identifier use before "
@@ -1482,8 +1510,12 @@ LLVMExprCodegen ASTGlobalIdentifier::codegen(Llctx &ctx) {
 LLVMExprCodegen ASTVariableExpr::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   // std::cout << "Processing AST VariableExpr" << std::endl;
-  // Perform the lookup
-  auto pair = lookup_addr(ctx, m_name);
+  // Perform the lookup on the mangled name.
+
+  std::string id{m_name};
+  eh_mangle::mangle_name(id);
+
+  auto pair = lookup_addr(ctx, id);
   // If it's unknown, then this is considered a semantic violation
   // since this codegen is called up during rvalue evaluation.
   LLVMExprCodegen ret;
@@ -1504,7 +1536,9 @@ LLVMExprCodegen ASTVariableExpr::codegen(Llctx &ctx) {
   }
   case ExprKind::Unknown: {
     // The actual unknown identifier would be helpful.
-    std::cerr << "Unknown name: " << m_name << std::endl;
+    // TODO: swap this to proper error handling pls.
+    // ** TODO twice, get rid of the mangled -> that shouldn't be shown.
+    std::cerr << "Unknown name: " << m_name << " mangled: " << id << std::endl;
     assert(false && "TODO: proper error handling for use-before-declare.");
   }
   default:
@@ -1639,7 +1673,9 @@ LLVMExprCodegen ASTUnaryop::codegen(Llctx &ctx) {
     if (type == ASTType::ASTVariableExpr) {
       auto &node = *static_cast<ASTVariableExpr *>(m_expr.get());
       // Perform the lookup.
-      auto addr = lookup_addr(ctx, node.name());
+      std::string id{node.name()};
+      eh_mangle::mangle_name(id);
+      auto addr = lookup_addr(ctx, id);
       // TODO: proper error handling.
       assert(addr.first && "Use before declare in ASTUnaryOp");
       ret.val = addr.first;
@@ -2049,8 +2085,10 @@ LLVMExprCodegen ASTPreIncDec::codegen(Llctx &ctx) {
   }
 
   ASTVariableExpr &var = *static_cast<ASTVariableExpr *>(m_variable.get());
+  std::string id{var.name()};
+  eh_mangle::mangle_name(id);
   // Figure out -what- it is first.
-  auto lookup = lookup_addr(ctx, var.name());
+  auto lookup = lookup_addr(ctx, id);
 
   // If it's a Word/Byte/Foreign, the logic remains as per above.
   // If it's Pointer/StringPointer, bump the address (GEP)
@@ -2162,7 +2200,10 @@ LLVMExprCodegen ASTPostIncDec::codegen(Llctx &ctx) {
 
   ASTVariableExpr &var = *static_cast<ASTVariableExpr *>(m_variable.get());
   // Figure out -what- it is first.
-  auto lookup = lookup_addr(ctx, var.name());
+  // ** mangle the name
+  std::string id{var.name()};
+  eh_mangle::mangle_name(id);
+  auto lookup = lookup_addr(ctx, id);
 
   // If it's a Word/Byte/Foreign, the logic remains as per above.
   // If it's Pointer/StringPointer, bump the address (GEP)
@@ -2257,43 +2298,32 @@ LLVMExprCodegen ASTFnCall::codegen(Llctx &ctx) {
   //    then it follows that the user has most likely made an error calling
   //    a non callable.
 
-  // WHOOPS.
   LLVMExprCodegen callee;
   if (m_lvalue->type() == ASTType::ASTVariableExpr) {
     auto &node = *static_cast<ASTVariableExpr *>(m_lvalue.get());
-    auto addr_p = lookup_addr(ctx, node.name());
+    // Lookups need to be mangled.
+    std::string id{node.name()};
+    eh_mangle::mangle_name(id);
+    auto addr_p = lookup_addr(ctx, id);
+
+    // If we have an unknown value, create a getOrInsertFunction to link with a
+    // potentially unknown function.
     if (addr_p.second == ExprKind::Unknown) {
-      callee.kind = addr_p.second;
+      auto f_callee = ctx.mod().getOrInsertFunction(id, f_type);
+      callee.kind = ExprKind::Function;
+      callee.val = f_callee.getCallee();
     } else {
       // Otherwise, try for a function/array address.
       callee = m_lvalue->codegen(ctx);
     }
   } else {
-
     callee = m_lvalue->codegen(ctx);
   }
-  if (callee.kind == ExprKind::Unknown) {
-    // The only way for this to be Unknown is by lookup, so
-    // that means the expr has to be of type ASTVariableExpr.
-    auto &node = *static_cast<ASTVariableExpr *>(m_lvalue.get());
-    auto name = node.name();
-    // Create a linkable function insert.
-    // If there is no linked function with the given identifier, that's a
-    // link-time error
-    // --> all functions called in Eh programs are assumed to be eh
-    // functions.
-    // --> I think c_functions are actually best de-mangled in lexing, so
-    //     this will not do any work.
-    // --> eh functions will have their names mangled in lexing.
-    auto f_callee = ctx.mod().getOrInsertFunction(name, f_type);
-    callee.kind = ExprKind::Function;
-    callee.val = f_callee.getCallee();
-  }
 
-  if (callee.kind == ExprKind::Byte) {
-    assert(false &&
-           "TODO: fix parsing bug, byte should never be lvalue in fncall.");
-  }
+  assert(callee.kind != ExprKind::Byte &&
+         "Byte should never be lvalue in fncall.");
+  assert(callee.kind != ExprKind::Unknown &&
+         "Unknown functions should already have proper codegen.");
 
   // Do a little bit of massaging if it's a word.
   if (callee.kind == ExprKind::Word) {
@@ -2521,14 +2551,17 @@ void ASTExtern::codegen(Llctx &ctx) {
   // use &id to get the address of a foreign/undeclared identifier.
   auto word_type = ctx.word_type();
   for (auto name : m_names) {
-    // REMINDER*: re-mangle the name once mangling is pushed out of parsing.
 
+    // Mangle the identifier name for lookup.
+    // ** the tables only store the mangled names.
+    std::string id{name};
+    eh_mangle::mangle_name(id);
     // Check the extern map
-    auto try_extern = ctx.get_extern(name);
+    auto try_extern = ctx.get_extern(id);
     if (try_extern) {
       // For now, using assertions for impl errors--
       // A known extern also has known kind.
-      assert(ctx.get_extern_kind(name) &&
+      assert(ctx.get_extern_kind(id) &&
              "No extern kind to accompany known global extern.");
 
       // Since we've got a successful lookup, the variable is defined
@@ -2543,7 +2576,7 @@ void ASTExtern::codegen(Llctx &ctx) {
       // ** if someone "externs" the same name twice,
       //    it's just going to resolve to the same thing anyway.
       // ** Expect this to generate a warning in the ctx (currently TODO).
-      ctx.add_visible_extern(name, ExternIdKind::Local);
+      ctx.add_visible_extern(id, ExternIdKind::Local);
     } else {
       // Register a foreign identifier of type word.
       // It'll -be- a pointer and is expected to decay/cast to what it needs
@@ -2553,7 +2586,7 @@ void ASTExtern::codegen(Llctx &ctx) {
       // ** It's unlikely to cause any collisions, but to encourage "first-use"
       //    rules, grab the name from the generated variable.
 
-      auto foreign = ctx.mod().getOrInsertGlobal(name, word_type);
+      auto foreign = ctx.mod().getOrInsertGlobal(id, word_type);
 
       // Generate debug information for the identifier
       auto gve = ctx.debug_declare_foreign_var(foreign, name,
@@ -2593,8 +2626,13 @@ void ASTScalarVariable::codegen(Llctx &ctx) {
   // Get the LLVM repr for said word.
   auto type = Type::getIntNTy(ctx.ctx(), ptr_size);
 
+  // Mangle the identifier name to prevent any weird collisions -> and to just
+  // keep everything consistent for lookups.
+  std::string id{m_name};
+  eh_mangle::mangle_name(id);
+
   // Create the temp alloca.
-  auto alloca = tmp.CreateAlloca(type, nullptr, m_name);
+  auto alloca = tmp.CreateAlloca(type, nullptr, id);
 
   // Emit the debug declaration (if there's a debug ctx).
   // ** These are words, so their internal debug representation is non-pointer.
@@ -2603,6 +2641,8 @@ void ASTScalarVariable::codegen(Llctx &ctx) {
   // Push the alloca to the local auto symbol tables
   // TODO: refactor add_auto to take in the alloca name as a fallback
   // ** llctx needs to emit a warning on a collision.
+
+  // ** use id for the name and alloca->getName() for the fallback.
   ctx.add_auto(alloca->getName().str(), alloca, ExprKind::Word);
 }
 
@@ -2628,8 +2668,13 @@ void ASTArrayVariable::codegen(Llctx &ctx) {
   // Create the array type -> the size is allocated m_size + 1
   auto arr_type = ArrayType::get(type, m_size + 1);
 
+  // Mangle the identifier name to prevent any weird collisions -> and to just
+  // keep everything consistent for lookups.
+  std::string id{m_name};
+  eh_mangle::mangle_name(id);
+
   // Create the temp alloca.
-  auto alloca = tmp.CreateAlloca(arr_type, nullptr, m_name);
+  auto alloca = tmp.CreateAlloca(arr_type, nullptr, id);
 
   // Emit the debug declaration (if there's a debug ctx).
   // ** These are arrays, so their internal debug representation is pointer.
@@ -2642,7 +2687,7 @@ void ASTArrayVariable::codegen(Llctx &ctx) {
   //
   // TODO: refactor add_auto to take in the alloca name as a fallback
   // ** llctx needs to emit a warning on a collision.
-  // ** TODO: double check the specification on this and refactor accordingly.
+  // ** use id for the given name, allca->getName() on fallback.
   ctx.add_auto(alloca->getName().str(), alloca, ExprKind::Pointer);
 }
 
@@ -2661,7 +2706,13 @@ void ASTStringVariable::codegen(Llctx &ctx) {
   auto tmp = IRBuilder<>(&(fn->getEntryBlock()), fn->getEntryBlock().begin());
   auto type = ctx.byte_type();
   auto arr_type = ArrayType::get(type, m_size + 1);
-  auto alloca = tmp.CreateAlloca(arr_type, nullptr, m_name);
+
+  // Mangle the identifier name to prevent any weird collisions -> and to just
+  // keep everything consistent for lookups.
+  std::string id{m_name};
+  eh_mangle::mangle_name(id);
+
+  auto alloca = tmp.CreateAlloca(arr_type, nullptr, id);
   // I'm not sure whether automatic strings have to be null-initialized or
   // not.
   // TODO: come back to this after further research --> it's most likely
@@ -2681,10 +2732,12 @@ void ASTStringVariable::codegen(Llctx &ctx) {
 
   // TODO: refactor add_auto to take in the alloca name as a fallback
   // ** llctx needs to emit a warning on a collision.
-  // ** TODO: double check the specification on this and refactor accordingly.
+  //
+  // ** use id for the given name, alloca->getName() on fallback.
   ctx.add_auto(alloca->getName().str(), alloca, ExprKind::BytePointer);
 }
 
+// Gotos and labels don't really need to be mangled at all.
 void ASTGoto::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   auto block = ctx.get_goto_block(m_label);
@@ -2714,6 +2767,8 @@ void ASTLabel::codegen(Llctx &ctx) {
   ctx.builder().CreateBr(bb);
   ctx.builder().SetInsertPoint(bb);
   // Add the goto to the Llctx.
+  // *-> this probably should also have a fallback.
+  // *-> it's likely possible to call getName on a bb (I am not yet sure).
   ctx.add_goto_label(m_name, bb);
 }
 

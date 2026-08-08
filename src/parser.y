@@ -1484,26 +1484,9 @@ identifier : IDENTIFIER {
                needed - instead this propagates the string up to
                the nearest higher nonterminal for its emplacement in the AST.
 
-               -- -All- Eh identifiers are mangled:
-               _Ehidentifier for non (known) stdlib
-               __Ehidentifier for known stdlib and dot (.) prefixed identifiers
-               like .Arg(n).
-               
-               -- It's easiest to just do all of them, rather than try to pick
-               which are functions/which are variables.
-               --> the information will end up getting stripped out anyway.
-
-               --> It -technically- doesn't matter if mangling happens at codegen/parsing time,
-                   but the AST will get dumped with the mangled names.
-                   ** I don't personally think this is much of a problem, but it's something 
-                   to consider changing.
-
-               ** If name-mangling happens later, is_arg/is_nargs is going to need to be changed slightly.
-
-               */
+            */
              
             auto id = std::move($1);
-            eh_mangle::mangle_name(id);
             $$ = std::move(id);
            }
            ;
@@ -1631,16 +1614,23 @@ std::unique_ptr<ASTExpr> check_swap_args_nargs(std::unique_ptr<ASTExpr> id, std:
     auto &var = *static_cast<ASTVariableExpr*>(id.get());
 
     if (eh_mangle::is_nargs(var.name())) {
-      auto swap = ASTVariableExpr(eh_mangle::nargs_name(), {loc.begin.line, loc.begin.column});
+      auto swap = ASTVariableExpr(var.name(), {loc.begin.line, loc.begin.column});
       return std::make_unique<ASTVariableExpr>(std::move(swap));
     }
     
     if (eh_mangle::is_arg(var.name())) {
-      auto lhs = std::make_unique<ASTVariableExpr>(ASTVariableExpr(eh_mangle::arg_name(), {loc.begin.line, loc.begin.column}));
+      auto lhs = std::make_unique<ASTVariableExpr>(ASTVariableExpr(var.name(), {loc.begin.line, loc.begin.column}));
       // This should be a proper error msg.
       assert(params.size() == 1 && "Invalid number of arguments sent to .Arg");
       auto swap = ASTWordDeref(std::move(lhs), std::move(params[0]), {loc.begin.line, loc.begin.column});
       return std::make_unique<ASTWordDeref>(std::move(swap));
+    }
+
+    if (eh_mangle::is_ptr_cast(var.name())){
+      assert(false && "TODO: Set up a pointer cast node.");
+    }
+    if (eh_mangle::is_word_cast(var.name())) {
+      assert(false && "TODO: Set up a word cast node.");
     }
   } 
 
