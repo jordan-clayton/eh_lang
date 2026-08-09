@@ -25,6 +25,9 @@ fib
 .ccls-cache
 .ccls-cache/*
 
+# VScode metadata
+.vscode
+
 # Prerequisites
 *.d
 
