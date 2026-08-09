@@ -3,6 +3,7 @@
 static const char *proc = "cc";
 static const char *tack_o = "-o";
 static const char *tack_ffi = "-lffi";
+static const char *tack_debug = "-g";
 
 // WINDOWS
 // This is probably going to be wrong. I don't currently have a setup to test
@@ -53,6 +54,10 @@ int link_program(CompilerContext const &ctx,
     cmd << tack_o;
     cmd << escape_quotes(outfile_name) << " ";
   }
+
+  // Add debugging arg if it's set.
+  if (ctx.debug_symbols())
+    cmd << tack_debug;
 
   for (size_t i = 0; i < object_files.size(); ++i) {
     if (i > 0)
@@ -115,9 +120,9 @@ int link_program(CompilerContext const &ctx,
   auto &tack_args = ctx.tack_args();
 
   std::vector<char *> argv;
-  // cc + -o + filename + -lffi + nullptr (at the end) + object files +
+  // cc + -o + filename + -lffi + -g + nullptr (at the end) + object files +
   // tack_args.
-  argv.reserve(5 + object_files.size() + tack_args.size());
+  argv.reserve(6 + object_files.size() + tack_args.size());
 
   argv.push_back(const_cast<char *>(proc));
   auto outfile_name = ctx.output_file_name();
@@ -127,6 +132,11 @@ int link_program(CompilerContext const &ctx,
   if (!outfile_name.empty()) {
     argv.push_back(const_cast<char *>(tack_o));
     argv.push_back(const_cast<char *>(outfile_name.c_str()));
+  }
+
+  // If debug symbols are set, pass the -g arg to the linker.
+  if (ctx.debug_symbols()) {
+    argv.push_back(const_cast<char *>(tack_debug));
   }
 
   // Push the files to link to argv.

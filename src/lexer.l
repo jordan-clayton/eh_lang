@@ -16,7 +16,7 @@
   
   #define YY_DECL yy::Parser::symbol_type yylex(yyscan_t yyscanner, yy::location& loc, class ParserDriver& driver)
   
-  #define YY_USER_ACTION loc.columns(yyleng);
+  #define YY_USER_ACTION update_loc(loc, yytext, yyleng);
   #define yyterminate() return Parser::make_YYEOF(loc)
   #define IDENTIFIER_LIMIT 32
 
@@ -27,6 +27,10 @@
   #define TOKEN(T) Parser::symbol_type( token::T, loc )
   #define DATA_TOKEN(T, D) Parser::make_##T(D, loc)
   std::string replace_escape_chars(const std::string& in_str);
+  /* Flex doesn't really -do- location tracking--it exposes machinery to keep track.
+     This function just bumps lines on newline chars, otherwise, it bumps the columns.
+  */
+  void update_loc(yy::location &l, const char* text, int len);
 %}
 
  /* These generate the init/destroy functions for instanced 
@@ -327,4 +331,11 @@ std::string replace_escape_chars(const std::string& in_str){
   }
 
   return replaced;
+}
+
+void update_loc(yy::location &l, const char* text, int len) {
+  for (int i = 0; i < len; ++i ) {
+    if (text[i] == '\n') l.lines(1);
+    else l.columns(1);
+  }
 }

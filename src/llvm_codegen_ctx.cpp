@@ -40,7 +40,6 @@ LlvmCodegenCtx::LlvmCodegenCtx(const fs::path &file_name, bool debug) {
       // Darwin kernel only supports dwarf2.
       m_module->addModuleFlag(llvm::Module::Warning, "Dwarf Version", 2);
     }
-
     m_debug_ctx = LlvmDebugCtx(file_name, *m_module);
   }
 

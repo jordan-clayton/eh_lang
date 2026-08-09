@@ -1,6 +1,6 @@
 # TODO:
 ## Name Mangling Refactor (eh_mangle namespace):
-- Consider only prefixing stdlib/function identifiers.
+- Consider only prefixing stdlib/function/extern identifiers.
 - Test additional dot-substitution
 
 ## Errors (create a namespace for this):

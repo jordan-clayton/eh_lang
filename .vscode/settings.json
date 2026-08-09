@@ -1,9 +1,0 @@
-{
-  "makefile.launchConfigurations": [
-    {
-      "cwd": "/home/jordanclayton/eh_lang/build",
-      "binaryPath": "/home/jordanclayton/eh_lang/build/ehlang",
-      "binaryArgs": []
-    }
-  ]
-}

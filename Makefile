@@ -105,19 +105,19 @@ stdlib: ehlang $(TMP)
 # I -think- these shouldn't actually be phony, but I'm not sure.
 .PHONY: hello
 hello: ehlang stdlib
-	$(BUILD)/ehlang -o hello	$(EXAMPLES)/hello.eh $(STDLIB)/libeh.a
+	$(BUILD)/ehlang -o hello -g	$(EXAMPLES)/hello.eh $(STDLIB)/libeh.a
 
 .PHONY: matrix
 matrix: ehlang
-	$(BUILD)/ehlang -o matrix $(EXAMPLES)/matrix.eh $(STDLIB)/libeh.a
+	$(BUILD)/ehlang -o matrix -g $(EXAMPLES)/matrix.eh $(STDLIB)/libeh.a
 
 .PHONY: select 
 select: ehlang
-	$(BUILD)/ehlang -o select $(EXAMPLES)/select.eh $(STDLIB)/libeh.a
+	$(BUILD)/ehlang -o select -g $(EXAMPLES)/select.eh $(STDLIB)/libeh.a
 
 .PHONY:fib 
 fib: fib 
-	$(BUILD)/ehlang -o fib $(EXAMPLES)/fib.eh $(STDLIB)/libeh.a
+	$(BUILD)/ehlang -o fib -g $(EXAMPLES)/fib.eh $(STDLIB)/libeh.a
 
 .PHONY: run_hello
 run_hello: hello 

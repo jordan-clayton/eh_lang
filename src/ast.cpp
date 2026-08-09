@@ -17,6 +17,10 @@ void print_branch_chars(size_t depth, std::ostream &out) {
   out << "|-->";
 }
 
+static inline void print_location(SourceLocation *loc, std::ostream &out) {
+  out << "Line: " << loc->line << " Col: " << loc->col << '\n';
+}
+
 // TODO: printing.
 // I can't quite remember if all of these are never nullptr.
 // But expect a segfault or two at nodes I've forgotten
@@ -31,6 +35,8 @@ void ASTFnDefn::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTFnDefn: " << '\n';
   print_branch_chars(depth, out);
+  print_location(get_location(), out);
+  print_branch_chars(depth, out);
   out << "name: " << m_name << '\n';
   print_branch_chars(depth, out);
   out << "block: " << '\n';
@@ -41,6 +47,8 @@ void ASTFnDefn::print_node(size_t depth) { print_node(depth, std::cout); }
 void ASTGlobalIdentifier::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTGlobalIdentifier: " << '\n';
+  print_branch_chars(depth, out);
+  print_location(get_location(), out);
   print_branch_chars(depth, out);
   out << "name: " << m_name << '\n';
 }
@@ -53,6 +61,8 @@ void ASTGlobalNumber::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTGlobalNumber: " << '\n';
   print_branch_chars(depth, out);
+  print_location(get_location(), out);
+  print_branch_chars(depth, out);
   out << "name: " << m_name << '\n';
   print_branch_chars(depth, out);
   out << "init_val: " << '\n';
@@ -64,6 +74,8 @@ void ASTGlobalNumber::print_node(size_t depth) { print_node(depth, std::cout); }
 void ASTGlobalArray::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTGlobalArray: " << '\n';
+  print_branch_chars(depth, out);
+  print_location(get_location(), out);
   print_branch_chars(depth, out);
   out << "name: " << m_name << '\n';
   print_branch_chars(depth, out);
@@ -80,6 +92,8 @@ void ASTGlobalString::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTGlobalString: " << '\n';
   print_branch_chars(depth, out);
+  print_location(get_location(), out);
+  print_branch_chars(depth, out);
   out << "name: " << m_name << '\n';
   print_branch_chars(depth, out);
   out << "size: " << m_size << '\n';
@@ -95,6 +109,8 @@ void ASTVariableExpr::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTVariableExpr: " << '\n';
   print_branch_chars(depth, out);
+  print_location(get_location(), out);
+  print_branch_chars(depth, out);
   out << "name: " << m_name << '\n';
 }
 
@@ -103,6 +119,8 @@ void ASTVariableExpr::print_node(size_t depth) { print_node(depth, std::cout); }
 void ASTExprList::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTExprList: " << '\n';
+  print_branch_chars(depth, out);
+  print_location(get_location(), out);
   print_branch_chars(depth, out);
   out << "Exprs: " << '\n';
   for (auto &val : m_exprs) {
@@ -115,6 +133,8 @@ void ASTExprList::print_node(size_t depth) { print_node(depth, std::cout); }
 void ASTBinop::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTBinop: " << '\n';
+  print_branch_chars(depth, out);
+  print_location(get_location(), out);
   print_branch_chars(depth, out);
   out << "Op: " << to_string(m_op) << '\n';
 
@@ -133,6 +153,8 @@ void ASTUnaryop::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTUnaryop: " << '\n';
   print_branch_chars(depth, out);
+  print_location(get_location(), out);
+  print_branch_chars(depth, out);
   out << "Op: " << to_string(m_op) << '\n';
   print_branch_chars(depth, out);
   out << "Expr: " << '\n';
@@ -143,6 +165,8 @@ void ASTUnaryop::print_node(size_t depth) { print_node(depth, std::cout); }
 void ASTWordDeref::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTWordDeref: " << '\n';
+  print_branch_chars(depth, out);
+  print_location(get_location(), out);
 
   print_branch_chars(depth, out);
   out << "LHS: " << '\n';
@@ -158,6 +182,8 @@ void ASTWordDeref::print_node(size_t depth) { print_node(depth, std::cout); }
 void ASTStringDeref::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTStringDeref: " << '\n';
+  print_branch_chars(depth, out);
+  print_location(get_location(), out);
 
   print_branch_chars(depth, out);
   out << "LHS: " << '\n';
@@ -173,6 +199,8 @@ void ASTStringDeref::print_node(size_t depth) { print_node(depth, std::cout); }
 void ASTPreIncDec::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTPreIncDec: " << '\n';
+  print_branch_chars(depth, out);
+  print_location(get_location(), out);
 
   print_branch_chars(depth, out);
   out << "op : "
@@ -188,6 +216,8 @@ void ASTPreIncDec::print_node(size_t depth) { print_node(depth, std::cout); }
 void ASTPostIncDec::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTPostIncDec: " << '\n';
+  print_branch_chars(depth, out);
+  print_location(get_location(), out);
 
   print_branch_chars(depth, out);
   out << "op : "
@@ -204,6 +234,8 @@ void ASTPostIncDec::print_node(size_t depth) { print_node(depth, std::cout); }
 void ASTFnCall::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTFnCall" << '\n';
+  print_branch_chars(depth, out);
+  print_location(get_location(), out);
 
   print_branch_chars(depth, out);
   out << "lvalue: " << '\n';
@@ -224,6 +256,8 @@ void ASTNumber::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTNumber: " << '\n';
   print_branch_chars(depth, out);
+  print_location(get_location(), out);
+  print_branch_chars(depth, out);
   out << "val: " << static_cast<std::ptrdiff_t>(m_val) << '\n';
 }
 
@@ -233,6 +267,8 @@ void ASTByte::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTByte: " << '\n';
   print_branch_chars(depth, out);
+  print_location(get_location(), out);
+  print_branch_chars(depth, out);
   out << "byte_val: " << m_byte << '\n';
 }
 
@@ -241,6 +277,8 @@ void ASTByte::print_node(size_t depth) { print_node(depth, std::cout); }
 void ASTStringConst::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTStringConst: " << '\n';
+  print_branch_chars(depth, out);
+  print_location(get_location(), out);
 
   print_branch_chars(depth, out);
   out << "str: " << m_value << '\n';
@@ -251,6 +289,8 @@ void ASTStringConst::print_node(size_t depth) { print_node(depth, std::cout); }
 void ASTTwitOp::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTTwitOp: " << '\n';
+  print_branch_chars(depth, out);
+  print_location(get_location(), out);
 
   print_branch_chars(depth, out);
   out << "constraint: " << '\n';
@@ -265,6 +305,8 @@ void ASTTwitOp::print_node(size_t depth) { print_node(depth, std::cout); }
 void ASTTernary::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTTernary: " << '\n';
+  print_branch_chars(depth, out);
+  print_location(get_location(), out);
 
   print_branch_chars(depth, out);
   out << "cond: " << '\n';
@@ -284,6 +326,8 @@ void ASTTernary::print_node(size_t depth) { print_node(depth, std::cout); }
 void ASTAuto::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTAuto: " << '\n';
+  print_branch_chars(depth, out);
+  print_location(get_location(), out);
 
   print_branch_chars(depth, out);
   out << "names: " << m_names.size() << '\n';
@@ -297,6 +341,8 @@ void ASTAuto::print_node(size_t depth) { print_node(depth, std::cout); }
 void ASTExtern::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTExtern: " << '\n';
+  print_branch_chars(depth, out);
+  print_location(get_location(), out);
   // NOTE: ASTExtern right now is just a list of string-lookup id's
   // That is effectively all they need to really be,
   // and I don't know whether globbing on an additional inheritance
@@ -315,6 +361,8 @@ void ASTScalarVariable::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTScalarVariable: " << '\n';
   print_branch_chars(depth, out);
+  print_location(get_location(), out);
+  print_branch_chars(depth, out);
   out << "name: " << m_name << '\n';
 }
 
@@ -325,6 +373,8 @@ void ASTScalarVariable::print_node(size_t depth) {
 void ASTArrayVariable::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTArrayVariable: " << '\n';
+  print_branch_chars(depth, out);
+  print_location(get_location(), out);
 
   print_branch_chars(depth, out);
   out << "name: " << m_name << '\n';
@@ -340,6 +390,8 @@ void ASTStringVariable::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTStringVariable: " << '\n';
   print_branch_chars(depth, out);
+  print_location(get_location(), out);
+  print_branch_chars(depth, out);
   out << "name: " << m_name << '\n';
   print_branch_chars(depth, out);
   out << "size: " << m_size << '\n';
@@ -352,6 +404,8 @@ void ASTStringVariable::print_node(size_t depth) {
 void ASTGoto::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTGoto: " << '\n';
+  print_branch_chars(depth, out);
+  print_location(get_location(), out);
 
   print_branch_chars(depth, out);
   out << "label: " << m_label << '\n';
@@ -362,6 +416,8 @@ void ASTGoto::print_node(size_t depth) { print_node(depth, std::cout); }
 void ASTLabel::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTLabel: " << '\n';
+  print_branch_chars(depth, out);
+  print_location(get_location(), out);
   print_branch_chars(depth, out);
   out << "name: " << m_name << '\n';
   print_branch_chars(depth, out);
@@ -374,6 +430,8 @@ void ASTLabel::print_node(size_t depth) { print_node(depth, std::cout); }
 void ASTReturn::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTReturn: " << '\n';
+  print_branch_chars(depth, out);
+  print_location(get_location(), out);
 
   print_branch_chars(depth, out);
   out << "retval: " << '\n';
@@ -390,6 +448,8 @@ void ASTReturn::print_node(size_t depth) { print_node(depth, std::cout); }
 void ASTIf::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTIf: " << '\n';
+  print_branch_chars(depth, out);
+  print_location(get_location(), out);
 
   print_branch_chars(depth, out);
   out << "cond: " << '\n';
@@ -414,6 +474,8 @@ void ASTIf::print_node(size_t depth) { print_node(depth, std::cout); }
 void ASTFor::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTFor: " << '\n';
+  print_branch_chars(depth, out);
+  print_location(get_location(), out);
 
   print_branch_chars(depth, out);
   out << "init: " << '\n';
@@ -447,6 +509,8 @@ void ASTFor::print_node(size_t depth) { print_node(depth, std::cout); }
 void ASTWhile::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTWhile: " << '\n';
+  print_branch_chars(depth, out);
+  print_location(get_location(), out);
 
   print_branch_chars(depth, out);
   out << "cond: " << '\n';
@@ -462,6 +526,8 @@ void ASTWhile::print_node(size_t depth) { print_node(depth, std::cout); }
 void ASTRepeat::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTRepeat: " << '\n';
+  print_branch_chars(depth, out);
+  print_location(get_location(), out);
 
   print_branch_chars(depth, out);
   out << "body: " << '\n';
@@ -473,6 +539,8 @@ void ASTRepeat::print_node(size_t depth) { print_node(depth, std::cout); }
 void ASTLoopControl::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTLoopControl: " << '\n';
+  print_branch_chars(depth, out);
+  print_location(get_location(), out);
 
   print_branch_chars(depth, out);
   out << "control: " << (m_control == LoopControl::Break ? "Break" : "Continue")
@@ -484,6 +552,8 @@ void ASTLoopControl::print_node(size_t depth) { print_node(depth, std::cout); }
 void ASTWordSelect::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTWordSelect: " << '\n';
+  print_branch_chars(depth, out);
+  print_location(get_location(), out);
 
   print_branch_chars(depth, out);
   out << "select: " << '\n';
@@ -501,6 +571,8 @@ void ASTWordSelect::print_node(size_t depth) { print_node(depth, std::cout); }
 void ASTWordCase::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTWordCase: " << '\n';
+  print_branch_chars(depth, out);
+  print_location(get_location(), out);
 
   print_branch_chars(depth, out);
   out << "holds_default: " << m_holds_default << '\n';
@@ -527,6 +599,8 @@ void ASTWordCase::print_node(size_t depth) { print_node(depth, std::cout); }
 void ASTStringSelect::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTStringSelect: " << '\n';
+  print_branch_chars(depth, out);
+  print_location(get_location(), out);
 
   print_branch_chars(depth, out);
   out << "select: " << '\n';
@@ -543,6 +617,8 @@ void ASTStringSelect::print_node(size_t depth) { print_node(depth, std::cout); }
 void ASTStringCase::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTStringCase: " << '\n';
+  print_branch_chars(depth, out);
+  print_location(get_location(), out);
 
   print_branch_chars(depth, out);
   out << "holds_default: " << m_holds_default << '\n';
@@ -563,6 +639,8 @@ void ASTStringCase::print_node(size_t depth) { print_node(depth, std::cout); }
 void ASTDefaultCase::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTDefaultCase: " << '\n';
+  print_branch_chars(depth, out);
+  print_location(get_location(), out);
 
   print_branch_chars(depth, out);
   out << "body: " << '\n';
@@ -574,6 +652,8 @@ void ASTDefaultCase::print_node(size_t depth) { print_node(depth, std::cout); }
 void ASTTwit::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTTwit: " << '\n';
+  print_branch_chars(depth, out);
+  print_location(get_location(), out);
 
   print_branch_chars(depth, out);
   out << "template: " << '\n';
@@ -603,6 +683,8 @@ void ASTTwit::print_node(size_t depth) { print_node(depth, std::cout); }
 void ASTInterruptControl::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTInterruptControl: " << '\n';
+  print_branch_chars(depth, out);
+  print_location(get_location(), out);
 
   print_branch_chars(depth, out);
   out << "delta: " << (m_delta == InterruptDelta::Enable ? "Enable" : "Disable")
@@ -616,6 +698,8 @@ void ASTInterruptControl::print_node(size_t depth) {
 void ASTStatementList::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTStatementList: " << '\n';
+  print_branch_chars(depth, out);
+  print_location(get_location(), out);
 
   print_branch_chars(depth, out);
   out << "statements: " << m_statements.size() << '\n';
@@ -631,6 +715,8 @@ void ASTStatementList::print_node(size_t depth) {
 void ASTNop::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTNop" << '\n';
+  print_branch_chars(depth, out);
+  print_location(get_location(), out);
 }
 
 void ASTNop::print_node(size_t depth) { print_node(depth, std::cout); }
@@ -638,6 +724,8 @@ void ASTNop::print_node(size_t depth) { print_node(depth, std::cout); }
 void ASTExpressionStatement::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTExpressionStatement: " << '\n';
+  print_branch_chars(depth, out);
+  print_location(get_location(), out);
 
   print_branch_chars(depth, out);
   out << "expr: " << '\n';

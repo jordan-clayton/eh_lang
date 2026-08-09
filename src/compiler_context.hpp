@@ -25,6 +25,7 @@ class CompilerContext {
 
   bool m_print_version = false;
   bool m_print_help = false;
+  bool m_debug_symbols = false;
   // TODO: Refactor the filtering logic from main here
   // - Use two vectors: one for link/cc and one for compilation units.
   std::vector<std::string> m_input_files{};
@@ -47,6 +48,7 @@ public:
   auto emit_llvm() const & -> const bool & { return m_emit_llvm; }
   auto dump_ast() const & -> const bool & { return m_dump_ast; }
   auto compile_only() const & -> const bool & { return m_compile_only; }
+  auto debug_symbols() const & -> const bool & { return m_debug_symbols; }
   auto print_version() const & -> const bool & { return m_print_version; }
   auto print_help() const & -> const bool & { return m_print_help; }
 
@@ -76,6 +78,7 @@ public:
   friend std::ostream &operator<<(std::ostream &out,
                                   CompilerContext const &ctx) {
     out << "init_success: " << ctx.init_success() << '\n';
+    out << "debug_symbols: " << ctx.debug_symbols() << '\n';
     out << "emit_asm: " << ctx.emit_asm() << '\n';
     out << "emit_llvm: " << ctx.emit_llvm() << '\n';
     out << "dump_ast: " << ctx.dump_ast() << '\n';

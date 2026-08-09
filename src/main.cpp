@@ -253,7 +253,8 @@ void process_file(CompilerContext const &ctx, const fs::path &file) {
   // --> i.e. if the original AST (not llvm's ast) is required,
   // --> do whatever needs to be done -first-
   // --> It's assumed to be no longer needed after IR.
-  auto ir_driver = LlvmIrDriver(file.string(), std::move(program));
+  auto ir_driver =
+      LlvmIrDriver(file.string(), std::move(program), ctx.debug_symbols());
   res = ir_driver.generate_ir();
 
   // -> these should return the LlvmResult (holding error).

@@ -215,9 +215,11 @@ public:
   //     the DTO, process it accordingly and in-effect transform the DTO into
   //     a form required for the next stage of the pipeline.
   //     (This seems most easiest to follow, so consider this heavily pls).
-  //
-  LlvmIrDriver(const fs::path &mod_name, std::unique_ptr<ASTStatement> ast)
-      : m_llvm_ctx{mod_name}, m_ast{std::move(ast)} {
+  // ** debugging info should also be in the DTO if not using the
+  // CompilerContext
+  LlvmIrDriver(const fs::path &mod_name, std::unique_ptr<ASTStatement> ast,
+               bool debug_symbols = false)
+      : m_llvm_ctx{mod_name, debug_symbols}, m_ast{std::move(ast)} {
     // TODO: this has to check for null and bail out accordingly.
     // This class should -never- be constructed with a null ast;
     // so this can be an exception.

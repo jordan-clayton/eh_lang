@@ -533,7 +533,10 @@ static LLVMExprCodegen binop_aug_assign(Binop op, ASTExpr &lhs, ASTExpr &rhs,
   } else {
     // Otherwise, we have to perform a symbol lookup.
     auto &node = static_cast<ASTVariableExpr &>(lhs);
-    auto pair = lookup_addr(ctx, node.name());
+    // Mangle the name to get the correct lookup.
+    std::string id{node.name()};
+    eh_mangle::mangle_name(id);
+    auto pair = lookup_addr(ctx, id);
     // The only two valid kinds are Foreign and Word.
     // It can't be a pointer.
     assert(
@@ -3431,8 +3434,9 @@ void ASTInterruptControl::codegen(Llctx &ctx) {
   ctx.builder().CreateCall(callee);
 }
 
+// This is an abstraction over individual statments
+// ** -don't- emit location here, because it doesn't technically exist.
 void ASTStatementList::codegen(Llctx &ctx) {
-  ctx.debug_emit_location(get_location());
   for (auto &stmt : m_statements) {
     stmt->codegen(ctx);
   }

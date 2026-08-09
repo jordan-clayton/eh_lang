@@ -74,6 +74,8 @@ CompilerContext::CompilerContext(int argc, char **argv) {
     // -S is clang's "emit assembly" tack arg.
     else if (arg == "-S") {
       m_emit_asm = true;
+    } else if (arg == "-g") {
+      m_debug_symbols = true;
     }
     // The next argument -has- to be the output filename.
     // If there are no more args, break the loop and deal with the rest of init.
