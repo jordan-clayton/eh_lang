@@ -1,7 +1,34 @@
 # Some tricky-sticky bits about the language that need extra care:
 
-## Warnings/Errors/DWARF:
-- Debug symbols are TODO.
+## Dwarf:
+- This has been implemented for the most part.
+- Things seem to be correct.
+- Local variables will be visible in the stack frame
+
+- The following are important to know and need to be documented:
+- .Nargs/.Arg do render correctly, but function parameters will be
+  scrubbed out, even at O0.
+- I can't really do much about this given the way the language works;
+  - Storing an additional alloca for a pointer will slow the code down and it's
+    not a guarantee that local parameters will remain after optimization even if I do this.
+- .Nargs appears as __EhNargs
+- .Arg will appear as __EhArg in gdb and should most likely dereference to the first element.
+- If that's a string pointer, then it's expected to show the pointer value instead of the string itself.
+- Globals are visible to watch, but only with their link name and not their internal name.
+- e.g. watch _Ehhello_world (in hello.eh).
+- These do render correctly as far as has been tested.
+
+- Watching any locals (eg __EhArg/__EhNargs) will be difficult to make sense of when it comes to recursion:
+  - Even at O0, llvm is somewhat free to do whatever it wants when it comes to those two arguments.
+  - The debug information/registers shared are repurposed for however best suits the execution.
+  - This leads to weird inconsistences like __EhNargs 0, with __EhArg holding data, etc.
+  - The code itself is fine per the current testing, so this mostly amounts to requiring
+    breakpoints to be set cleverly.
+  - Setting the breakpoint at the function start will display the correct data, but again,
+    recursive stack frames may not necessarily reflect what's expected
+  - (i.e. It's generally rather difficult to debug a recursive function, even with gdb/printing state).
+
+## Warnings/Errors:
 - Errors/warnings in-general require major cleanup.
 
 
@@ -61,11 +88,6 @@
 
 - If instead the desire is to call C code from Eh, entry bindings are required.
 - Wrap the C code in an entry function with the signature from above and call the function with a c_prefix
-
-## Errors:
-- Right now, everything basically just hard-asserts on what a correct program should be.
-- That will begin to be a problem when multithreading, as it is one now.
-- I have yet to decide on -how- I necessarily want that to go.
 
 ## Code structure and quality:
 - LOL.
