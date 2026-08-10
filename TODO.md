@@ -1,7 +1,4 @@
 # TODO:
-## Name Mangling Refactor (eh_mangle namespace):
-- Consider only prefixing stdlib/function/extern identifiers.
-- Test additional dot-substitution
 
 ## Errors (create a namespace for this):
 ### REQUIRES: to be reasoned through in full
@@ -17,13 +14,8 @@
 - Add appropriate error code members to driver classes that lack them
 
 
-## Debug information/Dwarf (ast_llvm.cpp, LlvmDebugCtx):
-### REQUIRES: Name Mangling Refactor.
-- Correct any name/mangled name/link_name inconsistencies to ensure proper metadata generated.
-- Test debugging implementation.
-
 ## Name Collisions (LlvmCodegenCtx):
-### REQUIRES: Name Mangling Refactor, Errors
+### REQUIRES: Errors
 - Fix all relevant table-add functions (functions, autovars, externs, -not- foreign) to have the following parameters:
     - Take in the mangled name
     - Take in the llvm collision-corrected name as fallback
@@ -57,5 +49,9 @@
 - Expose a flag in CompilerContext to compile single-threaded only
 - Parallelize the compilation loop for multi-threaded compilation
 
+
+## Name Mangling Leftovers:
+- Consider only prefixing stdlib/function/extern identifiers.
+- Test additional dot-substitution
 
 ## MANIFESTS: TBD

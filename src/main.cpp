@@ -129,12 +129,19 @@ int main(int argc, char **argv) {
       // Push the path of the temporary file so it can be retrieved for linking.
       o_files.push_back(o_file);
     } else if (path.extension() == ".a") {
+
       // Skip static libraries.
       // ** Linking hasn't been fully hammered out.
       // Right now, the stdlib is passed in as an argument versus explicit
       // linking -at- the link phase of the pipeline.
       // * This is obviously not desired, but for now, it's fine.
-      continue;
+      if (c_ctx.compile_only() || c_ctx.dump_ast() || c_ctx.emit_asm() ||
+          c_ctx.emit_llvm())
+        continue;
+
+      // If we're -linking- with the static file, send it off to precompiled
+      // so that the linker has access to the static lib.
+      precompiled.push_back(file);
     } else {
       precompiled.push_back(file);
     }
