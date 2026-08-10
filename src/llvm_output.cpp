@@ -44,6 +44,7 @@ void initialize_llvm() {
   // or return a boolean indicating success/failure
   // so that the pipeline can be halted.
   if (!target) {
+    // TODO: call errors::emit_error
     errs() << "Failed to look up machine target:" << error << "\n";
 
     // For now, halt on this error--the compilation pipline should not move

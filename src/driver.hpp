@@ -28,6 +28,8 @@ namespace yy {
 class Parser;
 } // namespace yy
 
+// *** TODO twice: remove this struct and refactor driver classes
+//     to use the templated one.
 // *** TODO: move to an errors.hpp with the errors namespace.
 //     These can be generic "CompilationSuccess/Error/Result".
 //
