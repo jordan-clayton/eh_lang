@@ -1323,8 +1323,8 @@ void ASTGlobalNumber::codegen(Llctx &ctx) {
 
   // ** Since all global variables have extern linkage, they're considered
   // extern_visible.
-  auto gve = ctx.debug_declare_global_var(g_num, m_name, g_num->getName(),
-                                          false, line(), true);
+  auto gve =
+      ctx.debug_declare_global_var(m_name, g_num->getName(), {}, line(), true);
 
   if (gve) {
     g_num->addDebugInfo(gve);
@@ -1402,7 +1402,8 @@ void ASTGlobalArray::codegen(Llctx &ctx) {
   auto g_arr = new GlobalVariable(ctx.mod(), arr_type, false,
                                   GlobalValue::ExternalLinkage, init, id);
 
-  auto gve = ctx.debug_declare_global_var(g_arr, m_name, g_arr->getName(), true,
+  auto gve = ctx.debug_declare_global_var(m_name, g_arr->getName(),
+                                          DebugTypeInfo(DebugType::Array, size),
                                           line(), true);
 
   if (gve) {
@@ -1463,8 +1464,9 @@ void ASTGlobalString::codegen(Llctx &ctx) {
   auto g_str = new GlobalVariable(ctx.mod(), str_type, false,
                                   GlobalValue::ExternalLinkage, data, id);
 
-  auto gve = ctx.debug_declare_global_var(g_str, m_name, g_str->getName(), true,
-                                          line(), true);
+  auto gve = ctx.debug_declare_global_var(
+      m_name, g_str->getName(), DebugTypeInfo(DebugType::String, size), line(),
+      true);
 
   if (gve) {
     g_str->addDebugInfo(gve);
@@ -2592,8 +2594,8 @@ void ASTExtern::codegen(Llctx &ctx) {
       auto foreign = ctx.mod().getOrInsertGlobal(id, word_type);
 
       // Generate debug information for the identifier
-      auto gve = ctx.debug_declare_foreign_var(foreign, name,
-                                               foreign->getName(), line());
+      auto gve =
+          ctx.debug_declare_foreign_var(name, foreign->getName(), line());
 
       if (gve) {
         foreign->addDebugInfo(gve);
@@ -2639,7 +2641,7 @@ void ASTScalarVariable::codegen(Llctx &ctx) {
 
   // Emit the debug declaration (if there's a debug ctx).
   // ** These are words, so their internal debug representation is non-pointer.
-  ctx.debug_declare_auto_var(alloca, m_name, false, line(), col());
+  ctx.debug_declare_auto_var(alloca, m_name, DebugTypeInfo(), line(), col());
 
   // Push the alloca to the local auto symbol tables
   // TODO: refactor add_auto to take in the alloca name as a fallback
@@ -2681,7 +2683,8 @@ void ASTArrayVariable::codegen(Llctx &ctx) {
 
   // Emit the debug declaration (if there's a debug ctx).
   // ** These are arrays, so their internal debug representation is pointer.
-  ctx.debug_declare_auto_var(alloca, m_name, true, line(), col());
+  ctx.debug_declare_auto_var(
+      alloca, m_name, DebugTypeInfo(DebugType::Array, m_size), line(), col());
 
   // Push the alloca to the local auto symbol tables
   // -> store both the value and the kind.
@@ -2731,7 +2734,9 @@ void ASTStringVariable::codegen(Llctx &ctx) {
 
   // Emit the debug declaration (if there's a debug ctx).
   // ** These are strings, so their internal debug representation is pointer.
-  ctx.debug_declare_auto_var(alloca, m_name, true, line(), col());
+  ctx.debug_declare_auto_var(alloca, m_name,
+                             DebugTypeInfo(DebugType::String, m_size + 1),
+                             line(), col());
 
   // TODO: refactor add_auto to take in the alloca name as a fallback
   // ** llctx needs to emit a warning on a collision.

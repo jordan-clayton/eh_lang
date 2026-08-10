@@ -36,6 +36,44 @@ DISubroutineType *LlvmDebugCtx::create_fn_type(size_t num_args) {
       m_di_builder->getOrCreateTypeArray(element_types));
 }
 
+LLVMDIType *LlvmDebugCtx::get_array_type(size_t size) {
+  auto it = m_array_type_cache.find(size);
+  if (it != m_array_type_cache.end())
+    return it->second;
+
+  DINodeArray sub = m_di_builder->getOrCreateArray(
+      {m_di_builder->getOrCreateSubrange(0, size)});
+
+  // Align-in-bits is set to 0 here to get gdb/lldb to use "natural" alignment.
+  // If this causes issues, the alignment should be sizeof(uintptr_t) * 8 (I
+  // believe).
+  // **It can also be queried from a module's data layout.
+  DIType *arr_type = m_di_builder->createArrayType(size * sizeof(uintptr_t) * 8,
+                                                   0, m_word_type, sub);
+  m_array_type_cache[size] = arr_type;
+  return arr_type;
+}
+
+// Strings are internally byte-arrays in this implementation,
+// so they -can- be treated as their actual type.
+LLVMDIType *LlvmDebugCtx::get_string_type(size_t size) {
+  auto it = m_array_type_cache.find(size);
+  if (it != m_array_type_cache.end())
+    return it->second;
+
+  DINodeArray sub = m_di_builder->getOrCreateArray(
+      {m_di_builder->getOrCreateSubrange(0, size)});
+
+  // Align-in-bits is set to 0 here to get gdb/lldb to use "natural" alignment.
+  // If this causes issues, the alignment should be sizeof(uintptr_t) * 8 (I
+  // believe).
+  // **It can also be queried from a module's data layout.
+  DIType *arr_type = m_di_builder->createArrayType(size * sizeof(char) * 8, 0,
+                                                   m_byte_type, sub);
+  m_array_type_cache[size] = arr_type;
+  return arr_type;
+}
+
 // --------------PUBLIC--------------------------
 // Right now:
 // isOptimized = false
@@ -58,12 +96,11 @@ LlvmDebugCtx::LlvmDebugCtx(const fs::path &file_name, Module &mod) {
 
   // These -technically- aren't real types in the language so much as they're
   // types used to replicate the semantics of the language.
-  m_word_type =
-      m_di_builder->createBasicType("word", sizeof(uintptr_t), DW_ATE_signed);
-
-  m_ptr_type = m_di_builder->createPointerType(m_word_type, sizeof(uintptr_t));
-  m_byte_type =
-      m_di_builder->createBasicType("byte", sizeof(char), DW_ATE_signed);
+  auto byte_size = 8;
+  auto word_size = sizeof(uintptr_t) * byte_size;
+  m_word_type = m_di_builder->createBasicType("word", word_size, DW_ATE_signed);
+  m_ptr_type = m_di_builder->createPointerType(m_word_type, word_size);
+  m_byte_type = m_di_builder->createBasicType("byte", byte_size, DW_ATE_signed);
 }
 
 // This is mostly copped from kaleidoscope.
@@ -180,12 +217,26 @@ void LlvmDebugCtx::declare_alloca_param(AllocaInst *arg,
 // The local and global variables need to have a mapping that sets their
 void LlvmDebugCtx::declare_alloca_local(AllocaInst *val,
                                         const std::string &var_name,
-                                        bool is_pointer, size_t line_no,
+                                        DebugTypeInfo type_info, size_t line_no,
                                         size_t col, IRBuilder<> &ir_builder) {
   assert(m_current_scope && "Function scope not set in debug ctx.");
   assert(m_unit && "DIFile unit was not set properly.");
 
-  DIType *type = (is_pointer) ? m_ptr_type : m_word_type;
+  DIType *type;
+  switch (type_info.type) {
+  case DebugType::Word: {
+    type = m_word_type;
+    break;
+  }
+  case DebugType::Array: {
+    type = get_array_type(type_info.size);
+    break;
+  }
+  case DebugType::String: {
+    type = get_string_type(type_info.size);
+    break;
+  }
+  }
 
   // I -think- this is correct. I'm not sure.
   // This needs testing.
@@ -198,13 +249,26 @@ void LlvmDebugCtx::declare_alloca_local(AllocaInst *val,
                               ir_builder.GetInsertBlock());
 }
 
-DIGlobalVariableExpression *
-LlvmDebugCtx::declare_global_var(Value *var, const std::string &var_name,
-                                 LLVMStringRef link_name, bool is_pointer,
-                                 size_t line_no, bool is_extern_visible) {
+DIGlobalVariableExpression *LlvmDebugCtx::declare_global_var(
+    const std::string &var_name, LLVMStringRef link_name,
+    DebugTypeInfo type_info, size_t line_no, bool is_extern_visible) {
   assert(m_unit && "DIFile unit was not set properly.");
 
-  DIType *type = (is_pointer) ? m_ptr_type : m_word_type;
+  DIType *type;
+  switch (type_info.type) {
+  case DebugType::Word: {
+    type = m_word_type;
+    break;
+  }
+  case DebugType::Array: {
+    type = get_array_type(type_info.size);
+    break;
+  }
+  case DebugType::String: {
+    type = get_string_type(type_info.size);
+    break;
+  }
+  }
 
   return m_di_builder->createGlobalVariableExpression(
       m_cu, var_name, link_name, m_unit, line_no, type, !is_extern_visible);

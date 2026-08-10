@@ -10,6 +10,7 @@
 #include <cassert>
 #include <filesystem>
 #include <memory>
+#include <unordered_map>
 
 // ** This -could- go in the llvm context.
 // --otherwise, it'll need to be #included, since it's
@@ -44,7 +45,6 @@ using LLVMDIGve = llvm::DIGlobalVariableExpression;
 // This is just a simple pair-struct to hold the line-start and column-start
 // from the parser.
 // --> for adding debugging information and providing better error messages.
-
 struct SourceLocation {
   size_t line;
   size_t col;
@@ -61,19 +61,36 @@ struct SourceLocation {
   }
 };
 
+enum class DebugType {
+  Word,
+  Array,
+  String,
+};
+
+struct DebugTypeInfo {
+  DebugType type;
+  size_t size;
+  DebugTypeInfo() : type{DebugType::Word}, size{0} {};
+  DebugTypeInfo(DebugType t) : type{t}, size{0} {}
+  DebugTypeInfo(DebugType t, size_t s) : type{t}, size{s} {}
+};
+
 namespace llvm_dwarf {
 class LlvmDebugCtx {
   std::unique_ptr<LLVMDIBuilder> m_di_builder;
   LLVMDICompileUnit *m_cu;
   LLVMDIType *m_word_type;
-  LLVMDIType *m_ptr_type;
-  // NOTE: this can probably disappear,
-  // bytes get cast to words.
   LLVMDIType *m_byte_type;
+  LLVMDIType *m_ptr_type;
   LLVMDIFile *m_unit;
   LLVMDIScope *m_current_scope;
+  std::unordered_map<size_t, LLVMDIType *> m_array_type_cache{};
+  std::unordered_map<size_t, LLVMDIType *> m_string_type_cache{};
 
   LLVMDISubroutineType *create_fn_type(size_t num_args);
+
+  LLVMDIType *get_array_type(size_t size);
+  LLVMDIType *get_string_type(size_t size);
 
 public:
   LlvmDebugCtx() = delete;
@@ -105,12 +122,13 @@ public:
                             LLVMBuilder &ir_builder);
 
   void declare_alloca_local(LLVMAlloca *var, const std::string &var_name,
-                            bool is_pointer, size_t line_no, size_t col,
+                            DebugTypeInfo type_info, size_t line_no, size_t col,
                             LLVMBuilder &ir_builder);
 
-  LLVMDIGve *declare_global_var(LLVMValue *var, const std::string &var_name,
-                                LLVMStringRef link_name, bool is_pointer,
-                                size_t line_no, bool is_extern_visible);
+  LLVMDIGve *declare_global_var(const std::string &var_name,
+                                LLVMStringRef link_name,
+                                DebugTypeInfo type_info, size_t line_no,
+                                bool is_extern_visible);
 
   void finalize();
 };

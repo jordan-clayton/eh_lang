@@ -11,6 +11,7 @@ hello
 matrix
 select
 fib
+*_debug
 
 # Assembly files
 *.s

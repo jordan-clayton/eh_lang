@@ -128,6 +128,13 @@ int main(int argc, char **argv) {
       process_file(c_ctx, path);
       // Push the path of the temporary file so it can be retrieved for linking.
       o_files.push_back(o_file);
+    } else if (path.extension() == ".a") {
+      // Skip static libraries.
+      // ** Linking hasn't been fully hammered out.
+      // Right now, the stdlib is passed in as an argument versus explicit
+      // linking -at- the link phase of the pipeline.
+      // * This is obviously not desired, but for now, it's fine.
+      continue;
     } else {
       precompiled.push_back(file);
     }

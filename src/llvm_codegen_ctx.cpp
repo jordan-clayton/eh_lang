@@ -86,36 +86,30 @@ void LlvmCodegenCtx::debug_declare_alloca_param(AllocaInst *arg,
 
 void LlvmCodegenCtx::debug_declare_auto_var(AllocaInst *var,
                                             const std::string &var_name,
-                                            bool is_pointer, size_t line_no,
-                                            size_t col) {
+                                            DebugTypeInfo type_info,
+                                            size_t line_no, size_t col) {
   if (m_debug_ctx) {
-    m_debug_ctx->declare_alloca_local(var, var_name, is_pointer, line_no, col,
+    m_debug_ctx->declare_alloca_local(var, var_name, type_info, line_no, col,
                                       builder());
   }
 }
-
-void LlvmCodegenCtx::debug_declare_extern_var(Value *var,
-                                              const std::string &var_name,
-                                              LLVMStringRef link_name,
-                                              size_t line_no, size_t col) {}
 
 // Technically is_extern_visible is always true (afaik),
 // for this language, so this could probably just be removed from the signature
 // and call sites.
 DIGlobalVariableExpression *LlvmCodegenCtx::debug_declare_global_var(
-    Value *var, const std::string &var_name, LLVMStringRef link_name,
-    bool is_pointer, size_t line_no, bool is_extern_visible) {
+    const std::string &var_name, LLVMStringRef link_name,
+    DebugTypeInfo type_info, size_t line_no, bool is_extern_visible) {
 
   if (!m_debug_ctx) {
     return nullptr;
   }
-  return m_debug_ctx->declare_global_var(var, var_name, link_name, is_pointer,
+  return m_debug_ctx->declare_global_var(var_name, link_name, type_info,
                                          line_no, is_extern_visible);
 }
 
 DIGlobalVariableExpression *LlvmCodegenCtx::debug_declare_foreign_var(
-    Value *var, const std::string &var_name, LLVMStringRef link_name,
-    size_t line_no) {
+    const std::string &var_name, LLVMStringRef link_name, size_t line_no) {
 
   if (!m_debug_ctx) {
     return nullptr;
@@ -124,6 +118,7 @@ DIGlobalVariableExpression *LlvmCodegenCtx::debug_declare_foreign_var(
   // It's the same function as a known global variable,
   // except it's always assumed to be non-pointer (i.e. word type),
   // and it's always extern visible.
-  return m_debug_ctx->declare_global_var(var, var_name, link_name, false,
-                                         line_no, true);
+  // ** I'm not sure whether this actually has to be
+  return m_debug_ctx->declare_global_var(var_name, link_name, {}, line_no,
+                                         true);
 }

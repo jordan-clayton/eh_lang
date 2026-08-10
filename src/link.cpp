@@ -3,6 +3,9 @@
 static const char *proc = "cc";
 static const char *tack_o = "-o";
 static const char *tack_ffi = "-lffi";
+// Since a host's CC is assumed to be capable of -compiling- additional programs
+// that aren't in Eh, this argument needs to be tacked on if a user wants
+// debugging symbols for all source files.
 static const char *tack_debug = "-g";
 
 // WINDOWS

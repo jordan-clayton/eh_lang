@@ -326,20 +326,15 @@ public:
   // I'm not sure whether there's a "createLocalvariable" that would necessitate
   // this method be all that different from "createParametervariable."
   void debug_declare_auto_var(LLVMAlloca *var, const std::string &var_name,
-                              bool is_pointer, size_t line_no, size_t col);
+                              DebugTypeInfo type_info, size_t line_no,
+                              size_t col);
 
-  // Not quite sure if this is needed for "extern statements".
-  void debug_declare_extern_var(LLVMValue *var, const std::string &var_name,
-                                LLVMStringRef link_name, size_t line_no,
-                                size_t col);
+  LLVMDIGve *debug_declare_global_var(const std::string &var_name,
+                                      LLVMStringRef link_name,
+                                      DebugTypeInfo type_info, size_t line_no,
+                                      bool is_extern_visible);
 
-  LLVMDIGve *debug_declare_global_var(LLVMValue *var,
-                                      const std::string &var_name,
-                                      LLVMStringRef link_name, bool is_pointer,
-                                      size_t line_no, bool is_extern_visible);
-
-  LLVMDIGve *debug_declare_foreign_var(LLVMValue *var,
-                                       const std::string &var_name,
+  LLVMDIGve *debug_declare_foreign_var(const std::string &var_name,
                                        LLVMStringRef link_name, size_t line_no);
 
   void debug_emit_location(SourceLocation *loc) {
