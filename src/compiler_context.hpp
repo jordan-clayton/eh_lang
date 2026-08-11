@@ -4,6 +4,9 @@
 #include <vector>
 
 // Future TODO: tack-args for warnings.
+// ** add a tack to suppress warnings:
+//  - Warnings by default is something I prefer, and with a difficult language
+//    such as this one, I think it might be appreciated.
 
 // ** llvm's own OptimizationLevel enum will conflict with this one
 // so it's easiest to just call the enum something different.

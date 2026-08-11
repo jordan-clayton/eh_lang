@@ -1,5 +1,6 @@
 #include "errors.hpp"
 #include <cassert>
+#include <cerrno>
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wpedantic"
@@ -22,6 +23,8 @@ static const char *compiler_error_reason(CompilerError err) {
     return "Illegal Assignment Expression";
   case CompilerError::IllegalLvalue:
     return "Invalid Lvalue Reference";
+  case CompilerError::Unspecified:
+    return "Unspecified:";
     // Hopefully this gets scrubbed out,
     // g++ control flow analysis doesn't seem to see that all members of the
     // enum have cases so this warns unnecessarily.
@@ -163,5 +166,9 @@ void emit_error(const char *message, llvm::Error err) {
   auto with = WithColor(errs(), raw_ostream::RED, true);
   with << " error: ";
   errs() << message << err << '\n';
+}
+
+std::error_code ec_from_errno() {
+  return std::make_error_code(static_cast<std::errc>(errno));
 }
 } // namespace errors

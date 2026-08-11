@@ -178,6 +178,9 @@ public:
   // --Most things seem to just take in a raw TargetMachine*
   auto target_machine() -> LLVMTargetMachine & { return *m_tm; }
   auto target_machine_raw() -> LLVMTargetMachine * { return m_tm.get(); }
+  // This is used for finalizers to take in a copy and transform it for the
+  // output file path.
+  auto in_file() const & -> const fs::path & { return m_file_path; }
 
   fs::path consume_file_path() & = delete;
   // The finalizer needs to rip out the path after finalizing.
@@ -577,6 +580,12 @@ public:
   void emit_warning(size_t line, size_t col, const std::string &message);
   void emit_warning(const std::string &message);
 
+  // Sad path for codegen should pull the path out
+  // to compose a full error.
+  fs::path extract_path() & = delete;
+  fs::path extract_path() && { return std::move(m_file_path); }
+
+  // Happy path for codegen pulls out an LlvmIr
   LlvmIr extract_ir() && {
     return LlvmIr(std::move(m_ctx), std::move(m_module), std::move(m_tm),
                   std::move(m_file_path));

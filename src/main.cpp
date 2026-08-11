@@ -1,7 +1,7 @@
-#include "ast.hpp"
 #include "cli_common.hpp"
 #include "compiler_context.hpp"
 #include "driver.hpp"
+#include "errors.hpp"
 #include "link.hpp"
 #include "llvm_output.hpp"
 #include <cassert>
@@ -116,15 +116,12 @@ int main(int argc, char **argv) {
       o_file.replace_extension(ext);
 
       // Process the file
-      //
-      // -> NOTE: when this function returns nonzero exit codes,
-      //    it mustn't push the filename to the o_files, or the linker will get
-      //    mad.
-      //
-      // ** This is going to be refactored to return LlvmResult or similar
-      // --> or perhaps -just- the filename (and crash on error)
-      // --> if a module doesn't compile successfully, then this really should
-      // not continue.
+      // TODO: set o_file from the Ok value if this returns Ok
+      // Otherwise, consume the error, avoid placing it in o_files,
+      // and decide what to do--> if this eventually runs in parallel,
+      // the other files will emit errors accordingly, but
+      // the program itself should probably crash
+      // (at the very least, not link)
       process_file(c_ctx, path);
       // Push the path of the temporary file so it can be retrieved for linking.
       o_files.push_back(o_file);
@@ -179,6 +176,7 @@ int main(int argc, char **argv) {
 //    to return result classes yet.
 //
 // TODO: bury this driver code in another class file.
+// ** TODO take the path in by value and consume it.
 void process_file(CompilerContext const &ctx, const fs::path &file) {
   // Create the temporary file stub (it still has .eh)
   // This will get replaced depending on what exactly we're doing with it.
@@ -193,108 +191,73 @@ void process_file(CompilerContext const &ctx, const fs::path &file) {
   auto o_file = temp_directory / file.filename();
 
   // Construct a ParserDriver instance to run the parsing.
-  // If successful, the Driver will have the ast stored.
-  // Otherwise, an error code will be set, and scanner_error()
-  // or parser_error() will not be std::nullopt;
-  //
-  // ParserDriver::parse() returns a boolean: true = success.
-  // trace_scanning and trace_parsing (in that order)
-  // can be set to true to output all of the analysis code.
-  auto parser_driver = ParserDriver(file, false, false);
+  auto parser_driver = ParserDriver(file);
 
-  bool res = parser_driver.parse();
-  // NOTE: right now this only stores one error code -per- error.
-  // If there is another error that happens
-  // before the parse, then perror gets called to print to stderr.
-  // For now, I'm just dumping everything to stdout for debugging.
-  if (!res) {
-    if (parser_driver.scanner_error() != std::nullopt) {
-      std::cerr << "Error during scanning. Code: "
-                << parser_driver.scanner_error().value() << std::endl;
-    }
-
-    if (parser_driver.parser_error() != std::nullopt) {
-      std::cerr << "Error during parsing. Code: "
-                << parser_driver.parser_error().value() << std::endl;
-    }
-    TODO("Implement genuine error handling.");
+  // This consumes the parser driver and returns its result.
+  // Invariants are asserted during parsing.
+  auto res = std::move(parser_driver).parse();
+  // If it's an error, propagate it now
+  // TODO: fix the signature to return the error itself.
+  if (res.is_err()) {
+    // Emit the error and return.
+    errors::emit_error(std::move(res).err());
+    assert(false && "TODO: Fix main signature and return the error.");
   }
 
-  // Otherwise, we consume the AST from the ParserDriver and
-  // pass it onto the next stage of the pipeline.
-  std::unique_ptr<ASTStatement> program =
-      std::move(parser_driver).consume_ast();
+  // Otherwise, unwrap the result to get the ParseOutput
+  // (infile path + ast)
+  auto program = std::move(res).unwrap();
 
-  // parser_driver -should not be touched from this point onward-
-  // but there's no way to access the ast from the class;
-  // at the worst, it's member is now nullptr, but
-  // just don't touch it and pretend it's "consumed"
-
-  // Check and make sure the program pointer is the actual proper type.
-  // This will be removed/buried once the implementation is settled
-  // -- asserts are helpful.
-  assert(program->type() == ASTType::ASTStatementList &&
-         "Parsing type invariant broken.");
-
-  // TODO: write a way to print the tree to make sure it's the proper shape.
-  // (It will make codegen much less of a headache if the tree is known to
-  //  -mostly- be correct)
-
-  // This dumps the tree (poorly).
-  // If there are any null nodes, this will segfault, so brace for impact.
-  //
-  // There -shouldn't- be any infinite recursion, but I've yet to
-  // test that claim, so there could be bugs.
-  // TODO: remove this later -- for now, debugging is handy.
-  // --- ** uncomment this when needing to compare asts.
-  // program->print_node(0);
-  //
-  // ---> print_node() needs to be refactored to take in an ostream.
-  // ---> Emit to the file instead of std::cout.
+  // If we're dumping the AST, construct a TreeDumper and
+  // process (and then return)
   if (ctx.dump_ast()) {
-    auto td = TreeDumper(std::move(program), std::move(o_file));
+    auto td = TreeDumper(std::move(program.consume_ast()), std::move(o_file));
 
-    // This should, instead just return the result.
-    if (!td.finalize()) {
-      std::cerr << "Could not dump tree." << std::endl;
+    // TODO: return this instead once signature fixed
+    auto res = std::move(td).finalize();
+    if (res.is_err()) {
+      errors::emit_error(std::move(res).err());
+      assert(false && "TODO: Fix main signature and return the error.");
     }
+    // For now, just return early.
     return;
   }
 
-  // ---
-  // Construct an llvm Ir driver and give it the ast.
-  // At this point the ast gets consumed
-  // --> i.e. if the original AST (not llvm's ast) is required,
-  // --> do whatever needs to be done -first-
-  // --> It's assumed to be no longer needed after IR.
-  auto ir_driver =
-      LlvmIrDriver(file.string(), std::move(program), ctx.debug_symbols());
-  res = ir_driver.generate_ir();
+  // Construct an IR driver to perform the codegen.
+  // ** Move the ParseOutput (infile + ast) into the constructor.
+  auto ir_driver = LlvmIrDriver(std::move(program), ctx.debug_symbols());
 
-  // -> these should return the LlvmResult (holding error).
-  if (!res) {
-    std::cerr << "Malformed Ir." << std::endl;
-    TODO("Implement llvm error stuff.");
+  // It'd be lovely if C++ had shadowing, but
+  // this is fine.
+  // Most of these labels end up being moved/consumed, etx.
+  // Expect the C++ optimizer to make this more efficient.
+  auto ir_res = std::move(ir_driver).generate_ir();
+
+  if (ir_res.is_err()) {
+    // TODO: this should actually return the error
+    // for now, just pass it over to the errors module.
+    errors::emit_error(std::move(res).err());
+    assert(false && "TODO: Fix main signature and return the error.");
   }
 
-  // Strip out the llvm ir.
-  // --> ir_driver is dead after this point.
-  // --> don't attempt to call any of its methods
-  // (it's job is done anyway).
-  auto llvm_ir = std::move(ir_driver).extract_ir();
+  // Otherwise, unwrap it and move onto the next stage of the pipeline
+  auto llvm_ir = std::move(ir_res).unwrap();
 
   // Move onto the optimization stage.
   auto opt_driver = LlvmOptimizerDriver(std::move(llvm_ir), ctx);
 
-  res = opt_driver.optimize();
+  // ir_res can be re-used here, since it has the same type.
+  ir_res = std::move(opt_driver).optimize();
 
-  if (!res) {
-    std::cerr << "Optimization resulted in malformed IR" << std::endl;
-    TODO("Implement proper error handling.");
+  if (ir_res.is_err()) {
+    // TODO: this should actually return the error
+    // for now, just pass it over to the errors module.
+    errors::emit_error(std::move(res).err());
+    assert(false && "TODO: Fix main signature and return the error.");
   }
 
-  // Consume the opt_driver and pull out the optimized ir and put it back.
-  llvm_ir = std::move(opt_driver).extract_ir();
+  // Otherwise, we're Ok; unwrap back into llvm_ir and finalize.
+  llvm_ir = std::move(ir_res).unwrap();
 
   LlvmFinalizer fin = [&]() {
     if (ctx.compile_only() && ctx.emit_llvm()) {
@@ -312,13 +275,14 @@ void process_file(CompilerContext const &ctx, const fs::path &file) {
     }
   }();
 
-  // The LlvmFinalizer::BinExporter is completed
-  // and -should- be expected to emit a binary for a well-formed program.
-  res = fin.finalize();
+  // TODO: just directly return the result of finalize once
+  // signature fixed up.
+  auto fin_res = std::move(fin).finalize();
 
-  if (!res) {
-    std::cerr << "Error in finalization pipeline." << std::endl;
-    TODO("Implement proper error handling.");
+  if (fin_res.is_err()) {
+    // For now, just emit the error.
+    errors::emit_error(std::move(fin_res).err());
+    assert(false && "TODO: Fix main signature and return the error.");
   }
 }
 

@@ -1,18 +1,5 @@
 # TODO:
 
-## Drivers and Contexts:
-- Implement remaining DTO/Monad classes needed to encapsulate the pipeline
- - Create a class for {file_path, ast}
- - Refactor LlvmIr to take in {file_path + llvm stuff}
- - Finalizer classes most likely only need to return the file_path
-   as their OK path
-
-- Make ParserDriver take in the given path and own it (for the resultant dto + errs)
-- Implement methods (where sensible) to expose the file path where needed
-  - e.g. LlvmCodegenCtx needs to know filename for warning emission during codegen
-  - e.g. yy::Parser::errors likely needs the file path
-- Refactor all pipeline driver classes to return a result monad
-
 ## AST refactor:
 ### REQUIRES: thinking
 ### COUPLED WITH: Lexer/Parser refactor:

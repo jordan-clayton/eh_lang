@@ -14,13 +14,18 @@
 template <typename T, typename E> class Result {
   std::variant<T, E> m_result;
 
-  Result(T t) : m_result{t} {}
-  Result(E e) : m_result{e} {}
+  // See below: move semantics by default; the result takes ownership
+  Result(T t) : m_result{std::move(t)} {}
+  Result(E e) : m_result{std::move(e)} {}
 
 public:
   Result() = delete;
-  static Result Ok(T t) { return Result(t); }
-  static Result Err(E e) { return Result(e); }
+  // These have to take in the objects and consume them
+  // to avoid accidental copy construction.
+  // ** The Result monad takes ownership of its data anyway, so
+  //    this has implicit move semantics.
+  static Result Ok(T t) { return Result(std::move(t)); }
+  static Result Err(E e) { return Result(std::move(e)); }
   bool is_ok() { return std::holds_alternative<T>(m_result); }
   bool is_err() { return std::holds_alternative<E>(m_result); }
 
