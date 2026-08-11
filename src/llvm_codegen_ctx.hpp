@@ -158,10 +158,12 @@ class LlvmIr {
   std::unique_ptr<LLVMCtx> m_ctx;
   std::unique_ptr<LLVMMod> m_module;
   std::unique_ptr<LLVMTargetMachine> m_tm;
+  fs::path m_file_path;
 
   LlvmIr(std::unique_ptr<LLVMCtx> ctx, std::unique_ptr<LLVMMod> mod,
-         std::unique_ptr<LLVMTargetMachine> tm)
-      : m_ctx{std::move(ctx)}, m_module{std::move(mod)}, m_tm{std::move(tm)} {}
+         std::unique_ptr<LLVMTargetMachine> tm, fs::path file_path)
+      : m_ctx{std::move(ctx)}, m_module{std::move(mod)}, m_tm{std::move(tm)},
+        m_file_path{std::move(file_path)} {}
 
 public:
   LlvmIr() = delete;
@@ -177,6 +179,9 @@ public:
   auto target_machine() -> LLVMTargetMachine & { return *m_tm; }
   auto target_machine_raw() -> LLVMTargetMachine * { return m_tm.get(); }
 
+  fs::path consume_file_path() & = delete;
+  // The finalizer needs to rip out the path after finalizing.
+  fs::path consume_file_path() && { return std::move(m_file_path); }
   friend class LlvmCodegenCtx;
 };
 
@@ -193,8 +198,9 @@ public:
 //         and handled at the function site.
 //     --> Llvm 23 removes Os/Oz completely so upgrading -will- break things.
 //
-// *** TODO: consume the fs::path once the AST is passed in via DTO.
 class LlvmCodegenCtx {
+
+  fs::path m_file_path;
   // Insofar as I know, there needs to be 1 ctx, 1 module per
   // thread.
   std::unique_ptr<LLVMCtx> m_ctx;
@@ -282,7 +288,7 @@ public:
   // -- Create a function near the OptimizationLevel enum that can map to size
   //    optimization.
 
-  LlvmCodegenCtx(const fs::path &file_name, bool debug = false);
+  LlvmCodegenCtx(fs::path file_path, bool debug = false);
   auto builder() & -> LLVMBuilder & { return *m_builder; }
   auto ctx() & -> LLVMCtx & { return *m_ctx; }
   auto mod() & -> LLVMMod & { return *m_module; }
@@ -365,42 +371,60 @@ public:
   // ** I think it's fine to emit a small warning about what's going to happen,
   //    since this language's semantics are a lot different than modern
   //    languages.
-  void add_function(const std::string &name, LLVMFunction *fn) {
-    m_named_fns[name] = fn;
-  }
+  //
+  // ** NOTE: the fallback_name could be derived implicitly from the
+  //    function value pointer, but in-case the implementation decision
+  //    changes, this is left as an argument.
+  void add_function(const std::string &mangled, const std::string &fn_name,
+                    const std::string &fallback_name, LLVMFunction *fn,
+                    size_t line, size_t col);
 
-  void add_fn_arg(const std::string &name, LLVMValue *arg) {
-    m_fn_args[name] = arg;
-  }
+  void add_fn_arg(const std::string &mangled, const std::string &arg_name,
+                  const std::string &fallback_name, LLVMValue *arg, size_t line,
+                  size_t col);
 
-  void add_auto(const std::string &name, LLVMAllocaInst *var) {
-    m_named_auto[name] = var;
-  }
-
-  void add_auto(const std::string &name, LLVMAllocaInst *var, ExprKind kind) {
-    m_named_auto[name] = var;
-    m_auto_kind[name] = kind;
-  }
+  // Autos can only be defined in an auto statement, which has
+  // type information baked into the grammar.
+  void add_auto(const std::string &mangled, const std::string &var_name,
+                const std::string &fallback_name, LLVMAllocaInst *var,
+                ExprKind kind, size_t line, size_t col);
 
   // "type" information for externs is known, except for
   // when linking with functions/libc.
-  void add_extern(const std::string &name, LLVMValue *var, ExprKind kind) {
-    m_named_extern[name] = var;
-    m_extern_kind[name] = kind;
-  }
+  // ** NOTE: functions and externs could also check
+  //    the opposite table for additional redefinitions.
+  // ** Per the specification, these do -technically- collide
+  //    even if in a modern context, those collisions are artificial
+  //
+  // ** TODO: decide on what to do about this and refactor accordingly.
+  void add_extern(const std::string &mangled, const std::string &var_name,
+                  const std::string &fallback_name, LLVMValue *var,
+                  ExprKind kind, size_t line, size_t col);
 
+  // These are from extern statements where a name has been used
+  // before declared/or is completely foreign to the module.
+  // ** This implementation assumes undeclared extern storage are foreign
+  //    and pushes the problem to the linker.
+  //
+  // ** It's not possible for this to have a "first-use" only problem
+  //    representation.
+  //    It will end up being the same getOrInsert pointer returned from llvm,
+  //    so there are no collisions.
+  //
+  // ** Duplicate foreign identifiers in an extern statement get warned in
+  //    add visible extern.
   void add_foreign(const std::string &name, LLVMValue *var) {
     m_foreign[name] = var;
   }
 
-  void add_visible_extern(const std::string &name, ExternIdKind kind) {
-    m_visible_extern[name] = kind;
-  }
+  // This cannot possibly be foreign vs in module,
+  // but a duplicated identifier should still be warned.
+  void add_visible_extern(const std::string &mangled, const std::string &name,
+                          ExternIdKind kind, size_t line, size_t col);
 
-  void add_goto_label(const std::string &name, LLVMBasicBlock *block) {
-    m_named_bbs[name] = block;
-  }
-
+  void add_goto_label(const std::string &label_name,
+                      const std::string &fallback_name, LLVMBasicBlock *block,
+                      size_t line, size_t col);
   void push_loop_context(const LoopContext &l_ctx) {
     m_loop_context_stack.push_back(l_ctx);
   }
@@ -532,7 +556,9 @@ public:
     // Clear the function arguments table.
     m_fn_args.clear();
 
-    // TODO: remove these asserts once inevitable bugs are stomped
+    // TODO: decide whether to leave these here.
+    // These are invariants that need to hold for the implementation to be
+    // correct.
     assert(m_select_stack.empty() &&
            "Select stack not empty on function clear.");
     assert(m_loop_context_stack.empty() &&
@@ -548,8 +574,12 @@ public:
 
   void clear_goto_blocks() { m_named_bbs.clear(); }
 
+  void emit_warning(size_t line, size_t col, const std::string &message);
+  void emit_warning(const std::string &message);
+
   LlvmIr extract_ir() && {
-    return LlvmIr(std::move(m_ctx), std::move(m_module), std::move(m_tm));
+    return LlvmIr(std::move(m_ctx), std::move(m_module), std::move(m_tm),
+                  std::move(m_file_path));
   };
 
   LlvmIr extract_ir() & = delete;

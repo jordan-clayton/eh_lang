@@ -19,26 +19,9 @@
 // - Autovar decls
 // - Extern decls
 
-// TODO: Finish adding debug emission (calls to ctx) for:
-//       - Extern decls.
-
 // TODO: ASTTwit still needs codegen.
 // ** The node needs major refactoring, so refrain from trying to
 //    make codegen happen until that's been fixed up.
-
-// TODO: ** (related to problem in llvm codegen ctx)
-//       Refactor table inserts to include both the (late) mangled name +
-//       a fallback llvm StringRef in-case of collisions.
-//
-//       ** This should probably take in location data in-case of a collision
-//       to at least warn where the redefiniton happened.
-//
-//       -Right now these are handled silently, which is
-//        (for the most part) in alignment with the semantics of the language.
-//
-//       -However, most people appreciate a compiler that emits warning
-//        information, since it makes debugging easier.
-//
 
 // TODO: review control flow nodes
 // - and make sure they all have dead_bb to follow the CreateBr.
@@ -60,16 +43,34 @@
 //
 // ** It is expected that llvm will scrub all dead_bb's
 //
+// ** TODO: Try removing the terminator and test the invariant
+//    in a separate commit--they should all have the appropriate dead-block.
+// ** Example programs all have control flow that can be used to fuzz-test the
+// invariant.
 //
-// TODO: refactor all hard-assertions that aren't invariants into the
-// appropriate error or warning function once the errors module is implemented.
+//
+// TODO: refactor the signature to return Result<LLVMExprCodegen,
+// EhErrorLocated> for exprs.
+//
+// Use Result <void*, EhErrorLocated> for void and just return Ok(nullptr)
+//
+// ** Refactor hard-crash assertions to instead return the appropriate Error
+//    Check is_ok()/is_err() on all codegen calls to propagate up an
+//    early-return to escape the tree.
+//
+// ** Similarly: refactor assertions out of helper functions where possible.
+//    Prefer to return results and propagate -> it's most likely they should
+//    also pass in their location data for error construction, warnings, etc.
+//
+// ** Most of these asserts are marked, the remaining ones should have a
+//    comment to mark where they're invariant.
+//
+// *** TODO: revisit casting functions -> add location data for warnings on
+//     truncation -> especially function/pointer to byte and similar.
+//     These are never errors, but make the debugging easier by emitting a
+//     warning.
 
 using namespace llvm;
-
-// TODO: refactor name mangling out of parsing and do it here in codegen.
-// ** DIBuilder "create..." functions have a parameter for "LinkageName"
-// which is explicitly for mangled/linker names.
-
 using namespace eh_mangle;
 using Llctx = LlvmCodegenCtx;
 
@@ -189,8 +190,7 @@ static bool is_pointer(ExprKind k) {
     return true;
   }
   case ExprKind::Unknown:
-    assert(false && "TODO: figure out what to do about unknown ExprKind in "
-                    "pointer interrogation.");
+    assert(false && "ExprKind::Unknown sent to is_pointer.");
   default:
     return false;
   }
@@ -203,7 +203,9 @@ static bool both_pointers(ExprKind k1, ExprKind k2) {
 static Value *cast_to_word(Value *val, ExprKind kind, Llctx &ctx) {
   auto type = ctx.word_type();
   switch (kind) {
+  // All pointers can be cast to integer.
   case ExprKind::Pointer:
+  case ExprKind::Function:
   case ExprKind::BytePointer: {
     // Cast pointer to int.
     return ctx.builder().CreatePtrToInt(val, type);
@@ -230,9 +232,8 @@ static Value *cast_to_word(Value *val, ExprKind kind, Llctx &ctx) {
   }
 
   default:
-    // ExprKind::Function/Unknown are genuine bugs and shouldn't appear here.
-    assert(false && "TODO: Sus out bugs and then determine how to handle "
-                    "invalid ExprKind in cast-to-word function.");
+    // ExprKind::Unknown is a genuine bug and shouldn't appear here.
+    assert(false && "ExprKind::Unknown in cast-to-word function.");
   }
 }
 
@@ -241,11 +242,8 @@ static Value *cast_to_byte(Value *val, ExprKind kind, Llctx &ctx) {
   auto word_type = ctx.word_type();
   switch (kind) {
   case ExprKind::Pointer:
+  case ExprKind::Function:
   case ExprKind::BytePointer: {
-    // Cast pointer to int.
-    // This should just implicitly truncate.
-    // It may not.
-    // **NOTE: LOOK HERE FOR MALFORMED PROGRAMS THAT INVOLVE BYTE CASTING.
     auto word = ctx.builder().CreatePtrToInt(val, word_type);
     return ctx.builder().CreateTrunc(word, byte_type);
     break;
@@ -268,10 +266,9 @@ static Value *cast_to_byte(Value *val, ExprKind kind, Llctx &ctx) {
     return ctx.builder().CreateTrunc(word, byte_type);
   }
 
+  // ExprKind::Unknown is a genuine bug and shouldn't appear here.
   default:
-    // ExprKind::Function/Unknown are genuine bugs and shouldn't appear here.
-    assert(false && "TODO: Sus out bugs and then determine how to handle "
-                    "invalid ExprKind in cast-to-byte function.");
+    assert(false && "ExprKind::Unknown in cast-to-byte function.");
   }
 }
 
@@ -302,9 +299,9 @@ static Value *cast_to_ptr(Value *val, ExprKind kind, Llctx &ctx) {
     return ctx.builder().CreateIntToPtr(val, ptr_type);
   }
 
+  // ExprKind::Unknown should never be sent to this function
   default:
-    assert(false && "TODO: Sus out bugs and then determine how to handle "
-                    "invalid ExprKind in cast-to-ptr function.");
+    assert(false && "ExprKind::Unknown in cast-to-ptr function.");
   }
 }
 
@@ -1124,7 +1121,7 @@ bool generate_main_entry_point(Llctx &ctx) {
   auto ok = !verifyFunction(*fn);
 
   if (!ok) {
-    std::cerr << "Failed to compile main entry-point function" << std::endl;
+    ctx.emit_warning("Failed to compile main entry-point function");
   }
 
   return ok;
@@ -1135,13 +1132,6 @@ bool generate_main_entry_point(Llctx &ctx) {
 void ASTFnDefn::codegen(Llctx &ctx) {
   // Clear the context to start creating a new fn.
   ctx.start_new_function();
-  if (is_main(m_name) && ctx.has_main()) {
-    // TODO: swap this to proper error reporting
-    // -> easier to do with additional location data.
-    // ** Apparently llvm's "errs()" handle is more efficient.
-    std::cerr << "Multiple definitions of \"main()\"."
-              << "Subsequent defintions get ignored." << std::endl;
-  }
 
   // Copy the name before mangling.
   std::string fn_name{m_name};
@@ -1201,7 +1191,10 @@ void ASTFnDefn::codegen(Llctx &ctx) {
   // Add "__EhNargs" to the symbol table as a named alloca
   // -> it's syntactically a stdlib call, but in-practice it's much easier
   // to treat as a pseudofunction that just loads the word.
-  ctx.add_fn_arg(nargs_name(), narg_alloca);
+  // ** If someone sticks .Nargs, .Arg as function arguments, they're going to
+  // collide and emit a message.
+  ctx.add_fn_arg(nargs_name(), ".Nargs", narg_alloca->getName().str(),
+                 narg_alloca, line(), col());
 
   // If there's a debug ctx, send narg to be the 1st parameter in the fn.
   // It's fine if __EhArg, __EhNargs are both in their mangled form.
@@ -1212,10 +1205,9 @@ void ASTFnDefn::codegen(Llctx &ctx) {
   // ** It's debug information has to be recorded as intrinsic **
   auto eh_arg = (fn_args.begin() + 1);
   eh_arg->setName(arg_name());
-  // So, this is a pain in the bum <3
-  // --The local allocas don't quite let this be as simple as planned.
-  // Add to the fn_args and just catch the name on lookup.
-  ctx.add_fn_arg(arg_name(), eh_arg);
+
+  ctx.add_fn_arg(arg_name(), ".Arg", eh_arg->getName().str(), eh_arg, line(),
+                 col());
 
   // ** offset_from_argv has to be any negative number as a sentinel to know
   // this is "arg."
@@ -1240,7 +1232,11 @@ void ASTFnDefn::codegen(Llctx &ctx) {
         word_type, eh_arg, {ConstantInt::get(word_type, i)}, arg_id);
     // Create a binding in the fn_args map.
     // ** the fallback_name should be accessible from slot -> getName()
-    ctx.add_fn_arg(arg_id, slot);
+    // ** Note, these are the starting line/column of the function, not the
+    //    parameter itself, unfortunately :(
+    // ** but it's close enough.
+    ctx.add_fn_arg(arg_id, m_args[i], slot->getName().str(), slot, line(),
+                   col());
 
     // If there's a debug ctx, add the argument as SSA from the arg ptr.
     // ** the arg_idx is + 2 to insert all parameters -after- nargs and arg.
@@ -1276,21 +1272,23 @@ void ASTFnDefn::codegen(Llctx &ctx) {
   // ** verifyFunction returns true if it breaks llvm rules.
   //    Otherwise, it returns false.
   auto ok = !verifyFunction(*fn);
+
+  // TODO: consider stopping the module compilation if a function fails to
+  // compile
+  // ** (when these functions can return a Result<...>, this should probably
+  // -stop- compiling the unit).
   if (!ok) {
-    // TODO: swap this to whatever error/warning handler gets implemented.
-    std::cerr << "Failed to compile function: " << m_name << std::endl;
-    // I'm not sure whether this should be a hard assert.
-    // Or whether it should just try and codegen as much as possible.
+    ctx.emit_warning(line(), col(), "Failed to compile function: " + m_name);
   }
 
   // Add the function to the named functions map
-  // --> I -assume- this will be faster for lookup.
-  // *** When ctx is updated:
-  // *** Use local variable fn_name as the first argument.
-  // *** use fn -> getName() for the fallback argument.
-  ctx.add_function(fn->getName().str(), fn);
+  // mangled, written name, fallback name
+  // ** This includes multiple mains -> this isn't an error, only the first one
+  // is used.
+  ctx.add_function(fn_name, m_name, fn->getName().str(), fn, line(), col());
 
   // Update the ctx if this module's name is an Eh "main"
+  // ** This is idempotent if there are multiple main() -> it's just a flag.
   if (is_main(m_name)) {
     ctx.alert_has_main();
   }
@@ -1330,11 +1328,10 @@ void ASTGlobalNumber::codegen(Llctx &ctx) {
     g_num->addDebugInfo(gve);
   }
 
-  // To avoid collisions, this needs to get the name from the LLVM value.
-  // TODO: Refactor this (fix in llctx), g_num -> getName() needs to be a
-  // fallback name in-case there's a re-declaration so a warning can be emitted.
-  // ** use "id"
-  ctx.add_extern(g_num->getName().str(), g_num, ExprKind::Word);
+  // In case of collisions, the following are supplied
+  // ** mangled, given name, fallback name, location
+  ctx.add_extern(id, m_name, g_num->getName().str(), g_num, ExprKind::Word,
+                 line(), col());
 }
 
 void ASTGlobalArray::codegen(Llctx &ctx) {
@@ -1410,9 +1407,10 @@ void ASTGlobalArray::codegen(Llctx &ctx) {
     g_arr->addDebugInfo(gve);
   }
 
-  // ** REMINDER: swap this back once the "fallback" mechanism is in llctx.
-  // ** use "id" for the given name, g_arr -> getName() as the fallback.
-  ctx.add_extern(g_arr->getName().str(), g_arr, ExprKind::Pointer);
+  // In case of collisions this supplies:
+  // mangled, given name, fallback name, location
+  ctx.add_extern(id, m_name, g_arr->getName().str(), g_arr, ExprKind::Pointer,
+                 line(), col());
 }
 
 // NOTE: It's a little bit clearer (and probably faster)
@@ -1472,8 +1470,10 @@ void ASTGlobalString::codegen(Llctx &ctx) {
     g_str->addDebugInfo(gve);
   }
 
-  // ** REMINDER: swap this back once the "fallback" mechanism is in llctx.
-  ctx.add_extern(g_str->getName().str(), g_str, ExprKind::BytePointer);
+  // In case of collisions
+  // mangled, given name, fallback name, location
+  ctx.add_extern(id, m_name, g_str->getName().str(), g_str,
+                 ExprKind::BytePointer, line(), col());
 }
 
 // This is not quite the "first-use" semantics per the language.
@@ -1541,9 +1541,9 @@ LLVMExprCodegen ASTVariableExpr::codegen(Llctx &ctx) {
   }
   case ExprKind::Unknown: {
     // The actual unknown identifier would be helpful.
-    // TODO: swap this to proper error handling pls.
-    // ** TODO twice, get rid of the mangled -> that shouldn't be shown.
-    std::cerr << "Unknown name: " << m_name << " mangled: " << id << std::endl;
+    // TODO: Once the AST is hooked up to return results,
+    // return Result::Err(...)
+    std::cerr << "Unknown name: " << m_name << std::endl;
     assert(false && "TODO: proper error handling for use-before-declare.");
   }
   default:
@@ -2540,6 +2540,12 @@ void ASTAuto::codegen(Llctx &ctx) {
   }
 }
 
+// NOTE: since names themselves are not technically
+// all that significant, their specific location data
+// ends up being the extrn statement itself.
+//
+// This is less rich for debugging and warnings,
+// the line information is generally most useful.
 void ASTExtern::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   // NOTE: REMEMBER TO DOCUMENT THIS DECISION.
@@ -2575,13 +2581,13 @@ void ASTExtern::codegen(Llctx &ctx) {
 
       // Register its visibility.
       //
-      // ** since this value is already grabbed by lookup,
-      //    the name is assumed to be the correct one
+      // ** Since it was grabbed from the symbol tables, it's assumed
+      //    to be local to the module.
       //
-      // ** if someone "externs" the same name twice,
-      //    it's just going to resolve to the same thing anyway.
-      // ** Expect this to generate a warning in the ctx (currently TODO).
-      ctx.add_visible_extern(id, ExternIdKind::Local);
+      // ** If there are duplicate identifiers, the context emits a warning,
+      //    but both identifiers have to refer to the same thing, so the
+      //    duplicate is effectively ignored.
+      ctx.add_visible_extern(id, name, ExternIdKind::Local, line(), col());
     } else {
       // Register a foreign identifier of type word.
       // It'll -be- a pointer and is expected to decay/cast to what it needs
@@ -2601,7 +2607,11 @@ void ASTExtern::codegen(Llctx &ctx) {
         foreign->addDebugInfo(gve);
       }
 
-      ctx.add_foreign(foreign->getName().str(), foreign);
+      // getOrInsertGlobal is expected to be idempotent, so its
+      // redefinition cannot possibly collide.
+      // ** if a local extern eventually gets declared before it's used,
+      //    it will be caught in the table lookup above.
+      ctx.add_foreign(id, foreign);
     }
   }
 }
@@ -2644,11 +2654,9 @@ void ASTScalarVariable::codegen(Llctx &ctx) {
   ctx.debug_declare_auto_var(alloca, m_name, DebugTypeInfo(), line(), col());
 
   // Push the alloca to the local auto symbol tables
-  // TODO: refactor add_auto to take in the alloca name as a fallback
-  // ** llctx needs to emit a warning on a collision.
-
-  // ** use id for the name and alloca->getName() for the fallback.
-  ctx.add_auto(alloca->getName().str(), alloca, ExprKind::Word);
+  // ** mangled, given name, fallback name, location data.
+  ctx.add_auto(id, m_name, alloca->getName().str(), alloca, ExprKind::Word,
+               line(), col());
 }
 
 // TODO: if it's not necessary to emit the debug location
@@ -2687,14 +2695,9 @@ void ASTArrayVariable::codegen(Llctx &ctx) {
       alloca, m_name, DebugTypeInfo(DebugType::Array, m_size), line(), col());
 
   // Push the alloca to the local auto symbol tables
-  // -> store both the value and the kind.
-  // ** Use the name granted to the alloca
-  //    to prevent collisions.
-  //
-  // TODO: refactor add_auto to take in the alloca name as a fallback
-  // ** llctx needs to emit a warning on a collision.
-  // ** use id for the given name, allca->getName() on fallback.
-  ctx.add_auto(alloca->getName().str(), alloca, ExprKind::Pointer);
+  // ** mangled, given name, fallback name, location data.
+  ctx.add_auto(id, m_name, alloca->getName().str(), alloca, ExprKind::Pointer,
+               line(), col());
 }
 
 // TODO: if it's not necessary to emit the debug location
@@ -2738,24 +2741,25 @@ void ASTStringVariable::codegen(Llctx &ctx) {
                              DebugTypeInfo(DebugType::String, m_size + 1),
                              line(), col());
 
-  // TODO: refactor add_auto to take in the alloca name as a fallback
-  // ** llctx needs to emit a warning on a collision.
-  //
-  // ** use id for the given name, alloca->getName() on fallback.
-  ctx.add_auto(alloca->getName().str(), alloca, ExprKind::BytePointer);
+  // Add to the symbol table
+  // ** mangled, given name, fallback name, location data.
+  ctx.add_auto(id, m_name, alloca->getName().str(), alloca,
+               ExprKind::BytePointer, line(), col());
 }
 
 // Gotos and labels don't really need to be mangled at all.
 void ASTGoto::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   auto block = ctx.get_goto_block(m_label);
-  assert(block && "TODO: handle error for goto use-before-label.");
+
+  // This is a hard error, not invariant.
+  assert(block && "goto use-before-label.");
   // Create an unconditional branch (jump) to the goto block.
   ctx.builder().CreateBr(block);
 
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
-  assert(parent_fn && "TODO: Figure out why the heck ASTGoto exists "
-                      "outside of a function.");
+  // This is an invariant -> by the grammar this is not possible.
+  assert(parent_fn && "ASTGoto exists outside of a function.");
 
   auto dead_bb =
       BasicBlock::Create(ctx.ctx(), "unreachable_after_goto", parent_fn);
@@ -2768,16 +2772,17 @@ void ASTLabel::codegen(Llctx &ctx) {
   // Create the start of another "basic block" with insertion point,
   // then place in the Llctx for lookup.
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
-  assert(parent_fn && "TODO: Figure out why the heck ASTLabel exists "
-                      "outside of a function.");
+
+  // This is an invariant.
+  assert(parent_fn && "ASTLabel exists outside of a function.");
   auto bb = BasicBlock::Create(ctx.ctx(), m_name, parent_fn);
   // Create an unconditional branch to the block.
   ctx.builder().CreateBr(bb);
   ctx.builder().SetInsertPoint(bb);
-  // Add the goto to the Llctx.
-  // *-> this probably should also have a fallback.
-  // *-> it's likely possible to call getName on a bb (I am not yet sure).
-  ctx.add_goto_label(m_name, bb);
+  // Add the goto label to the Llctx.
+  // ** this emits a warning on collisions, only the first label has
+  // significance.
+  ctx.add_goto_label(m_name, bb->getName().str(), bb, line(), col());
 }
 
 // I'm not quite sure yet whether all functions
@@ -2791,7 +2796,6 @@ void ASTReturn::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   Value *ret_val;
   auto type = ctx.word_type();
-  // TODO: remove the print statments from this pls.
 
   // If it's an empty return, treat it as "undefined."
   if (!m_retval) {
@@ -2819,7 +2823,7 @@ void ASTIf::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   auto type = ctx.word_type();
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
-  assert(parent_fn && "An if statement can only appear within a function.");
+  assert(parent_fn && "ASTIf exists outside of a function.");
 
   auto then = BasicBlock::Create(ctx.ctx(), "then", parent_fn);
   auto merge = BasicBlock::Create(ctx.ctx(), "merge", parent_fn);
@@ -2877,7 +2881,7 @@ void ASTFor::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   auto type = ctx.word_type();
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
-  assert(parent_fn && "An if statement can only appear within a function.");
+  assert(parent_fn && "ASTFor exists outside of a function.");
 
   auto cond = BasicBlock::Create(ctx.ctx(), "loop_cond", parent_fn);
   // Loop body block
@@ -2942,7 +2946,7 @@ void ASTWhile::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   auto type = ctx.word_type();
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
-  assert(parent_fn && "An if statement can only appear within a function.");
+  assert(parent_fn && "ASTWhile exists outside of a function.");
 
   // ** since next/break necessitate this, there needs to be a cond block.
   // ** i.e. This can't be rotated to save on branching
@@ -2993,7 +2997,7 @@ void ASTWhile::codegen(Llctx &ctx) {
 void ASTRepeat::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
-  assert(parent_fn && "A repeat block can only be in a function.");
+  assert(parent_fn && "ASTRepeat exists outside of a function.");
 
   auto then = BasicBlock::Create(ctx.ctx(), "repeat", parent_fn);
   auto merge = BasicBlock::Create(ctx.ctx(), "merge", parent_fn);
@@ -3037,7 +3041,7 @@ void ASTLoopControl::codegen(Llctx &ctx) {
   // Create a dead block to capture IR that still emits following the
   // break/next.
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
-  assert(parent_fn && "A next/break always has to exist inside a function.");
+  assert(parent_fn && "ASTLoopControl exists outside of function.");
   auto dead_bb =
       BasicBlock::Create(ctx.ctx(), "unreachable_after_loop_ctrl", parent_fn);
 
@@ -3049,16 +3053,18 @@ void ASTLoopControl::codegen(Llctx &ctx) {
 void ASTWordSelect::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
-  assert(parent_fn && "No parent function in ASTWordCase.");
+  assert(parent_fn && "ASTWordSelect exists outside of function.");
   // Create a merge block for -after-
   // --> if the default case gets run, it needs to jump to the merge right
   // after.
-  auto merge = BasicBlock::Create(ctx.ctx(), "sselect_merge", parent_fn);
+  auto merge = BasicBlock::Create(ctx.ctx(), "wselect_merge", parent_fn);
 
   auto select = m_select->codegen(ctx);
-  if (select.kind == ExprKind::Unknown) {
-    assert(false && "TODO: handle use-before-declare in ASTWordSelect.");
-  }
+
+  // This is an error and not an invariant.
+  // Swap this to return the result.
+  assert(select.kind != ExprKind::Unknown &&
+         "use-before-declare in ASTWordSelect.");
 
   // If it's a byte, zext it to a word.
   if (select.kind == ExprKind::Byte) {
@@ -3106,10 +3112,13 @@ void ASTWordSelect::codegen(Llctx &ctx) {
   ctx.builder().SetInsertPoint(merge);
 }
 
+// The asserts here are invariants that need to be upheld to
+// prove that the implementation is correct.
+// They're not a possible sad path to follow.
 void ASTWordCase::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
-  assert(parent_fn && "No parent function in ASTWordCase.");
+  assert(parent_fn && "ASTWordCase exists outside of function.");
   auto select_ctx = ctx.select_top();
   assert(select_ctx && "No select context in ASTWordCase.");
 
@@ -3197,20 +3206,21 @@ void ASTStringSelect::codegen(Llctx &ctx) {
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
   auto merge = BasicBlock::Create(ctx.ctx(), "sselect_merge", parent_fn);
 
-  assert(parent_fn && "No parent function in ASTStringSelect.");
+  assert(parent_fn && "ASTStringSelect exists outside of function.");
 
   auto select = m_select->codegen(ctx);
   // If it's unknown, that's an error that needs to be dealt with.
-  if (select.kind == ExprKind::Unknown) {
-    assert(false && "TODO: handle use-before-declare in ASTStringSelect.");
-  }
+  // ** Swap this to a result.
+  assert(select.kind != ExprKind::Unknown &&
+         "TODO: handle use-before-declare in ASTStringSelect.");
 
   // If the exprkind is a byte, that's an error, but don't correct it per
   // language rules. Instead, cast it to a word for chaos <3--but emit a
   // warning to make debugging easier.
-
+  // ** This should never actually be the case by the grammar.
+  // ** TODO: double check parser.y to ensure that the lvalue is caught in
+  //    parsing and then remove this block.
   if (select.kind == ExprKind::Byte) {
-    // TODO: warning message emission.
     // Zext the value to a word.
     select.val = ctx.builder().CreateZExt(select.val, ctx.word_type());
     select.kind = ExprKind::Word;
@@ -3233,7 +3243,9 @@ void ASTStringSelect::codegen(Llctx &ctx) {
   // --but its codegen has to be done last.
   // --If there's more than one default case... well.. WHOOPS (print an
   // error msg).
-
+  // *** UPDATE: that's not quite true--all cases need to be last
+  // and yes, this should also be emitting a warning.
+  // *** This function needs to accept location data to emit a warning proper.
   move_default_case_last(m_cases);
 
   // Emit code for each of the cases
@@ -3268,10 +3280,11 @@ void ASTStringSelect::codegen(Llctx &ctx) {
   // Et voila.
 }
 
+// The asserts here are mostly invariants.
 void ASTStringCase::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
-  assert(parent_fn && "No parent function in ASTStringCase.");
+  assert(parent_fn && "ASTStringCase exists outside of function.");
   auto select_ctx = ctx.select_top();
 
   // NOTE: once bugs are sussed out, this can probably just dereference.
@@ -3382,18 +3395,19 @@ void ASTStringCase::codegen(Llctx &ctx) {
   // Set the cursor to start inserting at the next case comparison.
   ctx.builder().SetInsertPoint(s_cmps.back());
 }
+
 void ASTDefaultCase::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   // Get the select context.
   auto select_ctx = ctx.select_top();
-  assert(select_ctx && "Default Case outside select statemet.");
+  assert(select_ctx && "Default Case codegen without select context.");
 
   // Load the context.
   auto s_ctx = *select_ctx;
   assert(s_ctx.b_merge && "No merge block in select context default case.");
 
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
-  assert(parent_fn && "Default case outside of a function.");
+  assert(parent_fn && "ASTDefaultCase exists outside of function.");
 
   auto bb = BasicBlock::Create(ctx.ctx(), "default_case", parent_fn);
   // Create an unconditional branch to the block.

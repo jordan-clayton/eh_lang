@@ -1,0 +1,39 @@
+#pragma once
+#include <variant>
+
+// We have Rust at home <3
+//
+// ** If it becomes desirable/necessary to implement additional
+//    transformation methods on this class, do so.
+//    (But really don't, since it'll be
+//     a syntactical nightmare to spell out -any- sort of functional
+//     style transformations)
+//
+// ** It's a lot more difficult to get pattern matching here,
+//    so just check and unwrap appropriately.
+template <typename T, typename E> class Result {
+  std::variant<T, E> m_result;
+
+  Result(T t) : m_result{t} {}
+  Result(E e) : m_result{e} {}
+
+public:
+  Result() = delete;
+  static Result Ok(T t) { return Result(t); }
+  static Result Err(E e) { return Result(e); }
+  bool is_ok() { return std::holds_alternative<T>(m_result); }
+  bool is_err() { return std::holds_alternative<E>(m_result); }
+
+  // These throw exceptions/crash if m_result isn't the correct type.
+  // i.e. check before unwrapping.
+  // Unwrapping consumes the result.
+  T unwrap() & = delete;
+  T unwrap() && { return std::move(std::get<T>(m_result)); }
+  E err() & = delete;
+  E err() && { return std::move(std::get<E>(m_result)); }
+
+  // These will not throw and instead return nullptr.
+  // These also do not consume the result.
+  T *try_unwrap() { return std::get_if<T>(m_result); }
+  E *try_err() { return std::get_if<E>(m_result); }
+};

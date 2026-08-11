@@ -1,44 +1,29 @@
 # TODO:
 
-## Errors:
-- Implement EhError::dump_error
-
-
-## Lexer/Parser refactor:
-### REQUIRES: Errors
-- Expose a way to set an explict EhError member in ParserDriver (std::optional)
-- Set all manual (semantic) errors to set the appropriate EhError
-- Set yy::Parser::error to call the errors::emit_* function.
-- Look into whether it's possible to act when either flex/bison hit 
-  a syntax/grammar error during parsing; they both have the driver as a 
-  class parameter.
-
 ## Drivers and Contexts:
-### REQUIRES: Errors, Result Monad.
 - Implement remaining DTO/Monad classes needed to encapsulate the pipeline
+ - Create a class for {file_path, ast}
+ - Refactor LlvmIr to take in {file_path + llvm stuff}
+ - Finalizer classes most likely only need to return the file_path
+   as their OK path
+
 - Make ParserDriver take in the given path and own it (for the resultant dto + errs)
 - Implement methods (where sensible) to expose the file path where needed
-  - e.g. LlvmCodegenCtx needs to know filename for error emission during codegen
-  - e.g. yy::Parser::errors needs the file path
+  - e.g. LlvmCodegenCtx needs to know filename for warning emission during codegen
+  - e.g. yy::Parser::errors likely needs the file path
 - Refactor all pipeline driver classes to return a result monad
 
-- Refactor all driver-code error emissions to use the appropriate
-  emit_error function -> there are overloads for most use cases implemented.
-
-## Name Collisions (LlvmCodegenCtx):
-### REQUIRES: Errors
-- Fix all relevant table-add functions (functions, autovars, externs, -not- foreign) to have the following parameters:
-    - Take in the mangled name
-    - Take in the llvm collision-corrected name as fallback
-    - Take in location data
-
-- Add a check in all relevant table-add functions (functions, autovars, externs, -not- foreign) for collisions:
-    - On a collision, emit a warning with the location data
-    - Explain what's going to happen as a consequence (won't be used, only first-used is visible).
-
-
 ## AST refactor:
-### REQUIRES: Result Monad, Drivers and Contexts, Name Collisions 
+### REQUIRES: thinking
+### COUPLED WITH: Lexer/Parser refactor:
+- Refactor ASTTwit/ASTTwitOps to strip down the abstraction
+ - Most of it isn't necessary for implementing inline assembly calls
+- Implement the codegen for inline asm in twit statements
+ - Since this is implementation defined, the grammar doesn't need to be
+   tweaked until it has to be
+- Double check the spec when it comes to twit-statements
+ - I don't remember off-hand, but there's some weird semantics to pay attention to
+### REQUIRES: Drivers and Contexts, Name Collisions 
 - Refactor all AST codegen methods to return a Result and
   propagate said result the moment there's a switch from the
   happy path to the sad path :(
@@ -46,12 +31,40 @@
 - Swap all non-invariant asserts/errors/printing to stderr to
   emit an error through the LlvmCodegenContext
 
+- Add nodes for Word and Pointer casting directives
+- Codegen is Expr and the ExprKind should return appropriate kind
+ - This will still be correct before separating arrays/pointers
+
+## Lexer/Parser refactor:
+- Expose a way to set an explict EhError member in ParserDriver (std::optional)
+- Set all manual (semantic) errors to set the appropriate EhError
+- Set yy::Parser::error to call the errors::emit_* function.
+- Look into whether it's possible to act when either flex/bison hit 
+  a syntax/grammar error during parsing; they both have the driver as a 
+  class parameter.
+- Look at overriding yyerror() to set the parser error before
+  calling yyterminate().
+- Look into whether it's possible to get the received/expected tokens
+  and swap them back to their plaintext definitions.
+  ** internal tokens are -not- helpful to the user.
+
+## Pointer tracking (LlvmCodegenCtx):
+### REQUIRES: AST refactor
+- Separate pointer/array into separate types
+- Implement a context stack for branching to detect
+  pointer promotion
+
+- Modify assignments to update internal table kind where appropriate
+  (vs pointer promotion/branching)
+
 
 ## Clean up main:
-### REQUIRES: Result monad 
+### REQUIRES: Drivers and Contexts
 - Change signature of process file to return the result monad
  - Extract the output file path from the result on happy path
- - Extract the error and pass to emit.
+ - Extract the error and pass to emit_error on error.
+ - Signature should most likely be: <fs::path, EhCompilationError>
+ - (EhCompilationError can be constructed with or without location data)
 - Move driver code out of main and into a separate file
 - Easiest would most likely be driver.hpp
 - Refactor the temp directory/extension stuff/compiler loop
@@ -62,9 +75,50 @@
 - Parallelize the compilation loop for multi-threaded compilation
 - Figure out how to handle arbitrary threads ending up in a sad path
 
+## CompilerContext:
+- Decide whether to warn-by-default
+- Expose a flag to turn warnings on/off based on the above tack
+
+## Clean up codebase:
+### REQUIRES: all of the above TODO's completed.
+- Move files into appropriate subdirectory modules:
+ - e.g. ast, errors, etc.
+
+- Rename files like ast_* into whatever * is once moved into modules
+- Fix #includes to include from the module path
+- Fix makefile output locations to reflect updated module structure
+- Fix makefile to have explicit include path that points to src
+- Consider implementing "common" for stuff like SourceLocation 
+
+- Consider implementing a precompiled header for all llvm stuff to
+  make compilation faster and imports simpler (one place for pragma stack).
+
+## Linking:
+### REQUIRES: Clean up codebase (kind of):
+- Determine how best to handle linking with libeh.a
+ - Adding -L (path) -leh is a nice touch that can be hardcoded into the linker
+ - It should probably be an -optional- flag, but .Equal is used to implement 
+   selecting, so it's kind of necessary
+
+ - It's fine that, for now, the examples just pass libeh.a as an additional include
+   but it's a lot easier for -actual- programming and compiling to have it baked in
+   to the linker, -if- the user installs the stdlib
+
+ - Perhaps it's best to expose a -no-std flag in the compiler to turn off
+   static linking with the stdlib (fixes the above two tacks)
+
+ - If folks want no std, they need to implement an .Equal, and
+   .Enable .Disable functions for string-select, enable, disable to work
 
 ## Name Mangling Leftovers:
 - Consider only prefixing stdlib/function/extern identifiers.
 - Test additional dot-substitution
 
+## README:
+- Update the README.md to reflect the current state of the project
+- The compiler is live and capable of producing binaries written
+  in Eh.
+
 ## MANIFESTS: TBD
+
+## DOCUMENTATION: TBD

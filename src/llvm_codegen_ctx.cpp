@@ -1,11 +1,105 @@
 #include "llvm_codegen_ctx.hpp"
+#include "errors.hpp"
 #include "llvm_output.hpp"
 
 using namespace llvm;
 
-LlvmCodegenCtx::LlvmCodegenCtx(const fs::path &file_name, bool debug) {
+void LlvmCodegenCtx::add_function(const std::string &mangled,
+                                  const std::string &fn_name,
+                                  const std::string &fallback_name,
+                                  LLVMFunction *fn, size_t line, size_t col) {
+  if (m_named_fns.find(mangled) != m_named_fns.end()) {
+    emit_warning(line, col,
+                 "Function: " + fn_name +
+                     " already defined. Only first declaration will be used "
+                     "on invocation.");
+    m_named_fns[fallback_name] = fn;
+
+    return;
+  }
+  m_named_fns[mangled] = fn;
+}
+
+void LlvmCodegenCtx::add_fn_arg(const std::string &mangled,
+                                const std::string &arg_name,
+                                const std::string &fallback_name,
+                                LLVMValue *arg, size_t line, size_t col) {
+  if (m_fn_args.find(mangled) != m_fn_args.end()) {
+    emit_warning(line, col,
+                 "Parameter: " + arg_name +
+                     " already defined. Only first declaration will be used.");
+    m_fn_args[fallback_name] = arg;
+    return;
+  }
+  m_fn_args[mangled] = arg;
+}
+
+void LlvmCodegenCtx::add_auto(const std::string &mangled,
+                              const std::string &var_name,
+                              const std::string &fallback_name,
+                              LLVMAllocaInst *var, ExprKind kind, size_t line,
+                              size_t col) {
+  if (m_named_auto.find(mangled) != m_named_auto.end()) {
+    emit_warning(line, col,
+                 "Variable: " + var_name +
+                     " already defined. Only first declaration will be used.");
+    m_named_auto[fallback_name] = var;
+    m_auto_kind[fallback_name] = kind;
+    return;
+  }
+  m_named_auto[mangled] = var;
+  m_auto_kind[mangled] = kind;
+}
+
+void LlvmCodegenCtx::add_extern(const std::string &mangled,
+                                const std::string &var_name,
+                                const std::string &fallback_name,
+                                LLVMValue *var, ExprKind kind, size_t line,
+                                size_t col) {
+  if (m_named_extern.find(mangled) != m_named_extern.end()) {
+    emit_warning(line, col,
+                 "Identifier: " + var_name +
+                     " already defined. Only first declaration will be used.");
+
+    m_named_extern[fallback_name] = var;
+    m_extern_kind[fallback_name] = kind;
+    return;
+  }
+
+  m_named_extern[mangled] = var;
+  m_extern_kind[mangled] = kind;
+}
+
+void LlvmCodegenCtx::add_visible_extern(const std::string &mangled,
+                                        const std::string &name,
+                                        ExternIdKind kind, size_t line,
+                                        size_t col) {
+  if (m_visible_extern.find(mangled) != m_visible_extern.end()) {
+    emit_warning(line, col,
+                 "Duplicate identifier: " + name + " in extrn statement.");
+  }
+  m_visible_extern[mangled] = kind;
+}
+
+void LlvmCodegenCtx::add_goto_label(const std::string &label_name,
+                                    const std::string &fallback_name,
+                                    LLVMBasicBlock *block, size_t line,
+                                    size_t col) {
+  if (m_named_bbs.find(label_name) != m_named_bbs.end()) {
+    emit_warning(
+        line, col,
+        "Label: " + label_name +
+            "already defined. Only the first will be used during GOTO.");
+    m_named_bbs[fallback_name] = block;
+    return;
+  }
+  m_named_bbs[label_name] = block;
+}
+
+LlvmCodegenCtx::LlvmCodegenCtx(fs::path file_path, bool debug)
+    : m_file_path{std::move(file_path)} {
   m_ctx = std::make_unique<LLVMCtx>();
-  m_module = std::make_unique<LLVMMod>(file_name.string(), *m_ctx);
+  m_module = std::make_unique<LLVMMod>(m_file_path.string(), *m_ctx);
   m_builder = std::make_unique<LLVMBuilder>(*m_ctx);
 
   // Set the target triple and data layout.
@@ -40,7 +134,11 @@ LlvmCodegenCtx::LlvmCodegenCtx(const fs::path &file_name, bool debug) {
       // Darwin kernel only supports dwarf2.
       m_module->addModuleFlag(llvm::Module::Warning, "Dwarf Version", 2);
     }
-    m_debug_ctx = LlvmDebugCtx(file_name, *m_module);
+
+    // This is only taken in by const reference, since the information
+    // kinda gets shared between both the Llvm context and the debug builder.
+    // ** i.e. don't care too much about this.
+    m_debug_ctx = LlvmDebugCtx(m_file_path, *m_module);
   }
 
   // Set the member types.
@@ -121,4 +219,15 @@ DIGlobalVariableExpression *LlvmCodegenCtx::debug_declare_foreign_var(
   // ** I'm not sure whether this actually has to be
   return m_debug_ctx->declare_global_var(var_name, link_name, {}, line_no,
                                          true);
+}
+
+void LlvmCodegenCtx::emit_warning(size_t line, size_t col,
+                                  const std::string &message) {
+  // Qualify the name here to avoid collisions with the class method,
+  // (or change the class method name).
+  errors::emit_warning(m_file_path.filename().string(), line, col, message);
+}
+
+void LlvmCodegenCtx::emit_warning(const std::string &message) {
+  errors::emit_warning(m_file_path.filename().string(), message);
 }

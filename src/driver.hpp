@@ -115,6 +115,8 @@ class ParserDriver {
 
 public:
   ParserDriver() = delete;
+  // TODO: look at consuming at the call site instead of copying.
+  // For now, this is fine and most likely required to get this to compile.
   ParserDriver(const fs::path &file_path, const bool &trace_scanning,
                const bool &trace_parsing)
       : m_file_path{file_path}, m_trace_scanning{trace_scanning},
@@ -156,6 +158,7 @@ public:
   //    or similar.
   bool parse();
 
+  // TODO: Swap this to a DTO for the interim (and fix LlvmIRDriver)
   // I -think- this is how you express consume semantics
   // a la a rust (self) -> other function.
   // If not--this will need to be managed carefully.
@@ -219,6 +222,12 @@ public:
   //     (This seems most easiest to follow, so consider this heavily pls).
   // ** debugging info should also be in the DTO if not using the
   // CompilerContext
+  //
+  // ** TODO: factory that takes in a DTO that holds both the AST and the file
+  // path
+  //
+  // ** take the file path in and consume it instead of copying implicitly via
+  // const ref.
   LlvmIrDriver(const fs::path &mod_name, std::unique_ptr<ASTStatement> ast,
                bool debug_symbols = false)
       : m_llvm_ctx{mod_name, debug_symbols}, m_ast{std::move(ast)} {

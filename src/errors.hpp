@@ -12,38 +12,16 @@
 #include <llvm/Support/Error.h>
 #pragma GCC diagnostic pop
 
-// We have Rust at home <3
-// ** This can also be used to escape walking the tree.
-template <typename T, typename E> class Result {
-  std::variant<T, E> m_result;
-
-  Result(T t) : m_result{t} {}
-  Result(E e) : m_result{e} {}
-
-public:
-  Result() = delete;
-  static Result Ok(T t) { return Result(t); }
-  static Result Err(E e) { return Result(e); }
-  bool is_ok() { return std::holds_alternative<T>(m_result); }
-  bool is_err() { return std::holds_alternative<E>(m_result); }
-
-  // These throw exceptions/crash if m_result isn't the correct type.
-  // i.e. check before unwrapping.
-  // Unwrapping consumes the result.
-  T unwrap() & = delete;
-  T unwrap() && { return std::move(std::get<T>(m_result)); }
-  E err() & = delete;
-  E err() && { return std::move(std::get<E>(m_result)); }
-
-  // These will not throw and instead return nullptr.
-  // These also do not consume the result.
-  T *try_unwrap() { return std::get_if<T>(m_result); }
-  E *try_err() { return std::get_if<E>(m_result); }
-};
-
 // TODO: look at moving SourceLocation out into common
 // so that debug-specific stuff doesn't get pulled in here or in ast.
 namespace errors {
+// This forward declaration is in support of a transformation method on
+// EhErrorLocated to produce EhCompilationError (composes it with file_name)
+//
+// The transformation method can be used at the call site, or the syntactical
+// crustiness can be buried by just calling the
+// EhCompilationError::from_located(...) factory method.
+class EhCompilationError;
 
 enum class ErrorTag {
   // This tag is for all "error_code"-able errors.
@@ -57,17 +35,15 @@ enum class ErrorTag {
   Compiler,
 };
 
+// TODO: add to this as necessary
 enum class CompilerError {
   Syntax,
-  NotFound,
+  MissingIdentifier,
   IllegalAssignment,
   IllegalLvalue,
 };
 
-// It may be too much to add the file-path in here.
-// ** similarly location data
-// ** consider a product type that holds both EhError and
-//    the file path itself.
+// A basic error class for holding relevant information for emission to stderr.
 class EhError {
   ErrorTag m_tag;
   std::variant<CompilerError, llvm::Error, std::error_code> m_error;
@@ -77,9 +53,7 @@ public:
   EhError(CompilerError e)
       : m_tag{ErrorTag::Compiler}, m_error{e}, m_message{} {}
 
-  // These consume error string messages.
-  // --> if a location isn't provided, it's most likely the error's
-  //     happened before anything done with the file.
+  // Overloads with string messages consume them.
   EhError(CompilerError e, std::string msg)
       : m_tag{ErrorTag::Compiler}, m_error{e}, m_message{std::move(msg)} {}
 
@@ -105,8 +79,8 @@ public:
   // llvm's raw_ostream for all
   // ** if that's the case, remove the method overload.
   // NOTE: These methods are both TODO.
-  void dump_error(std::ostream &o_out) const;
-  void dump_error(llvm::raw_ostream &ll_out) const;
+  void dump_error(std::ostream &o_out);
+  void dump_error(llvm::raw_ostream &ll_out);
 };
 
 // Lol, this is a terrible name.
@@ -117,6 +91,10 @@ public:
 // ** If that changes, then this product can take in the filename
 // ** But it's a little easier to control what happens wrt. error propagation
 //    by keeping things fairly separated.
+//
+// ** Consider making it a struct instead if its only use is
+//    as a DTO (e.g. codegen return type, to be composed into
+//    EhCompilationError by the driver)
 class EhErrorLocated {
   EhError m_err;
   // TODO: swap to source location struct if it gets moved to common.
@@ -135,8 +113,12 @@ public:
   size_t line() { return m_line; }
   size_t col() { return m_col; }
 
+  // Consider using DI and instead take in a file_path here
+  // and return an EhCompilationError
   EhError error() && { return std::move(m_err); }
   EhError error() & = delete;
+  EhCompilationError to_compilation_error(std::string file_name) &&;
+  EhCompilationError to_compilation_error(std::string file_name) & = delete;
 };
 
 // ** Product type that holds EhError, location, and
@@ -157,8 +139,13 @@ class EhCompilationError {
 
 public:
   EhCompilationError() = delete;
-  // This consumes an error with location and the accompanying
-  // filename.
+
+  // This is fine, but fragile
+  // Prefer the factory method that injects the filename into an
+  // EhErrorLocated instance.
+  //
+  // (Or directly transform the error at the call site with
+  // to_compilation_error)
   EhCompilationError(EhErrorLocated err, std::string file_name)
       : m_file{std::move(file_name)}, m_line{err.line()}, m_col{err.col()},
         m_err{std::move(err).error()} {}
@@ -167,13 +154,45 @@ public:
       : m_file{std::move(file_name)}, m_line{0}, m_col{0},
         m_err{std::move(err)} {}
 
+  EhCompilationError(EhError err, size_t line, size_t col,
+                     std::string file_name)
+      : m_file{std::move(file_name)}, m_line{line}, m_col{col},
+        m_err{std::move(err)} {}
+
+  static EhCompilationError from_located(EhErrorLocated err,
+                                         std::string file_name) {
+    return std::move(err).to_compilation_error(std::move(file_name));
+  }
+
+  // ** Emitting the error has consume the error itself.
+  // ** Line, col, and file_name all have a valid
+  //    null representation (0/empty string), so the memory
+  //    should be fine to move.
   auto line() const & -> const size_t & { return m_line; }
+  auto line() && -> size_t && { return std::move(m_line); }
   auto col() const & -> const size_t & { return m_col; }
+  auto col() && -> size_t && { return std::move(m_col); }
   auto file_name() const & -> const std::string & { return m_file; }
+  auto file_name() && -> std::string && { return std::move(m_file); }
+
+  EhError err() & = delete;
+  EhError err() && { return std::move(m_err); }
+
   // i.e. read/write errors.
+  // ** The truth of this method hinges on it being called before being
+  //    consumed.
+  // i.e., don't call this method on the object after it's been consumed.
+  // ** Yes, this is bad class design. No, I don't really care.
   bool happened_out_of_file() const { return m_line == 0 && m_col == 0; }
-  auto err() const & -> const EhError & { return m_err; }
 };
+
+// If small string copying ever becomes a bottleneck, swap these
+// file_name parameters from const-ref to std::string and move the
+// string into the call at the call site.
+// ** Error objects have to be consumed when they're emitted to the
+//    error console--after which point, they no longer need to exist
+//    and so they don't
+//    (the program is also expected to crash on an error, so it's moot).
 
 // These may be able to be one function that branches on an enum.
 // I don't really think they'll be all that different when it comes
@@ -182,6 +201,7 @@ public:
 //    as exposed callables.
 void emit_warning(const std::string &file_name, size_t line, size_t col,
                   const std::string &message);
+void emit_warning(const std::string &file_name, const std::string &message);
 
 // TODO: add additional overloads to reduce the amount of
 // in-code refactoring needed.
@@ -189,11 +209,12 @@ void emit_warning(const std::string &file_name, size_t line, size_t col,
 // EhCompilationError has location and file data within it.
 // It will also recognize when an error is constructed without
 // location data and dispatch to the proper function.
-void emit_error(const EhCompilationError &err);
+// NOTE: these have to consume the error
+void emit_error(EhCompilationError err);
 void emit_error(const std::string &file_name, size_t line, size_t col,
-                const EhError &err);
+                EhError err);
 
-void emit_error(const std::string &file_name, const EhError &err);
+void emit_error(const std::string &file_name, EhError err);
 
 // I'm not sure if this will end up being called or not;
 // most likely during parsing.
