@@ -1503,6 +1503,9 @@ identifier : IDENTIFIER {
         it should not be expected to encounter nullptr.
     --> i.e. If this throws any bugs, it should only be the casting.
         a nullptr problem indicates an issue with the grammar implementation.
+
+    TODO: move most of these to a separate file--it's much harder to debug/write code here.
+    ** Syntax highlighting is -fuzzing- out and it's very difficult to read verbose code here.
  */
 std::vector<std::pair<ptrdiff_t, ptrdiff_t>> case_pair_maker(const std::vector<std::unique_ptr<ASTStatement>>& cases) {
    std::vector<std::pair<ptrdiff_t, ptrdiff_t>> pairs;
@@ -1587,8 +1590,6 @@ bool valid_word_case_list(const std::vector<std::unique_ptr<ASTStatement>>& case
   // is always at least 1 member.
   // But, an empty case list is invalid by the semantics of this function.
   if (cases.empty()) {
-    // TODO: remove this print statement before release.
-    
     return false;
   }
   // Because word cases can possibly have fallthroughs
@@ -1597,8 +1598,7 @@ bool valid_word_case_list(const std::vector<std::unique_ptr<ASTStatement>>& case
   auto pairs = case_pair_maker(cases);
   return no_overlaps(pairs);
 }
- /* NOTE: Location isn't particularly useful--> I believe it's just the current character in the stream?
-    TODO: look into how bison's location class actually stores internal lexing/parsing points to try and print out something better.
+ /* 
     ** loc.begin.line -> line start
     ** loc.end.line -> line end
     ** loc.begin.column -> column start
@@ -1608,6 +1608,8 @@ void yy::Parser::error(const yy::location& l, const std::string& m) {
   std::cerr << "Line: " << l.begin.line << " Col: " << l.begin.column << "Error: " << m << std::endl;
 }
   /* TODO: This also need to handle casting directives once added into the ast.
+     TODO: return a result to propagate if there are semantic violations (e.g. pointer directives with n args), .Arg with more than one argument.
+     TODO: remove the assertions.
      */  
 std::unique_ptr<ASTExpr> check_swap_args_nargs(std::unique_ptr<ASTExpr> id, std::vector<std::unique_ptr<ASTExpr>> params, yy::location& loc){
   if (id -> type() == ASTType::ASTVariableExpr) {
@@ -1627,10 +1629,19 @@ std::unique_ptr<ASTExpr> check_swap_args_nargs(std::unique_ptr<ASTExpr> id, std:
     }
 
     if (eh_mangle::is_ptr_cast(var.name())){
-      assert(false && "TODO: Set up a pointer cast node.");
+      assert(params.size() == 1 && "Invalid number of arguments to casting directive");
+      auto cast = ASTCast(std::move(params[0]), CastType::Pointer, {loc.begin.line, loc.begin.column});
+      return std::make_unique<ASTCast>(std::move(cast));
+      
     }
     if (eh_mangle::is_word_cast(var.name())) {
-      assert(false && "TODO: Set up a word cast node.");
+      assert(params.size() == 1 && "Invalid number of arguments to casting directive");
+      auto cast = ASTCast(std::move(params[0]), CastType::Word, {loc.begin.line, loc.begin.column});
+      return std::make_unique<ASTCast>(std::move(cast));
+    }
+    if (eh_mangle::is_byte_cast(var.name())){
+      assert(params.size() == 1 && "Invalid number of arguments to casting directive");
+      auto cast = ASTCast(std::move(params[0]), CastType::Byte, {loc.begin.line, loc.begin.column});
     }
   } 
 

@@ -12,6 +12,7 @@ matrix
 select
 fib
 *_debug
+test_*
 
 # Assembly files
 *.s

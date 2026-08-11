@@ -63,6 +63,8 @@ enum class ASTType {
   ASTStringConst,
   ASTTwitOp,
   ASTTernary,
+  // CASTING EXTENSIONS
+  ASTCast,
   // STATEMENTS
   ASTAuto,
   ASTExtern,

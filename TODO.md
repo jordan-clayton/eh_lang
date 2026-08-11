@@ -1,12 +1,6 @@
 # TODO:
 
 ## AST refactor:
-- Add nodes for ASTPointerCast, ASTWordCast for casting directives
-- (member is a unique_ptr to ASTExpr)
-- ExprKind is Pointer (regardless of Array/Pointer separation for tracking)
-- .Ptr()/.Wrd() are nonsensical and should just return an error.
- - This should be caught in parsing
- - Treat this as an invariant in AST methods
 - Refactor all AST codegen methods to return a Result and
   propagate said result the moment there's a switch from the
   happy path to the sad path :(
@@ -17,6 +11,9 @@
 ### COUPLED WITH: Lexer/Parser refactor:
 - Refactor ASTTwit/ASTTwitOps to strip down the abstraction
  - Most of it isn't necessary for implementing inline assembly calls
+ - Llvm's codegen requires it to be in string-representation anyway
+ - Some minor grammar refactoring is likely required
+  - 
 - Implement the codegen for inline asm in twit statements
  - Since this is implementation defined, the grammar doesn't need to be
    tweaked until it has to be
@@ -47,7 +44,6 @@
   use Results so that errors can, more quickly, escape parsing without crashing.
 
 ## Pointer tracking (LlvmCodegenCtx):
-### REQUIRES: AST refactor
 - Separate pointer/array into separate types
 - Implement a context stack for branching to detect
   pointer promotion

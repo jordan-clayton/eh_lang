@@ -1548,6 +1548,31 @@ LLVMExprCodegen ASTGlobalIdentifier::codegen(Llctx &ctx) {
 }
 //--------------EXPRESSIONS-----------------------------
 
+LLVMExprCodegen ASTCast::codegen(Llctx &ctx) {
+  ctx.debug_emit_location(get_location());
+  assert(m_expr && "Null expr in ASTCast.");
+  auto expr = m_expr->codegen(ctx);
+
+  switch (m_type) {
+  case CastType::Word: {
+    expr.val = cast_to_word(expr.val, expr.kind, ctx);
+    expr.kind = ExprKind::Word;
+    break;
+  }
+  case CastType::Pointer: {
+    expr.val = cast_to_ptr(expr.val, expr.kind, ctx);
+    expr.kind = ExprKind::Pointer;
+    break;
+  }
+  case CastType::Byte: {
+    expr.val = cast_to_byte(expr.val, expr.kind, ctx);
+    expr.kind = ExprKind::Byte;
+    break;
+  }
+  }
+  return expr;
+}
+
 // ** maybe propagate unknowns back up to where it's more relevant.
 // -- It's only a bit sticky with function calls, so maybe don't.
 // -- Not sure.
@@ -1580,15 +1605,17 @@ LLVMExprCodegen ASTVariableExpr::codegen(Llctx &ctx) {
   }
   case ExprKind::Unknown: {
     // The actual unknown identifier would be helpful.
-    // TODO: Once the AST is hooked up to return results,
-    // return Result::Err(...)
+    // TODO: Once the AST is hooked up to return
+    // results, return Result::Err(...)
     std::cerr << "Unknown name: " << m_name << std::endl;
-    assert(false && "TODO: proper error handling for use-before-declare.");
+    assert(false && "TODO: proper error handling for "
+                    "use-before-declare.");
   }
   default:
-    // Pointer(/Function)/BytePointer/Foreign/ all just return the address.
-    // A foreign extern identifier is -assumed- to be a word,
-    // but is only evaluated as such in an rvalue context.
+    // Pointer(/Function)/BytePointer/Foreign/ all just
+    // return the address. A foreign extern identifier
+    // is -assumed- to be a word, but is only evaluated
+    // as such in an rvalue context.
     {
       ret.val = pair.first;
       break;

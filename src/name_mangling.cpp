@@ -151,6 +151,9 @@ bool is_ptr_cast(const std::string &identifier) {
 bool is_word_cast(const std::string &identifier) {
   return case_insensitive_string_compare(identifier, ".wrd");
 }
+bool is_byte_cast(const std::string &identifier) {
+  return case_insensitive_string_compare(identifier, ".byt");
+}
 
 bool case_insensitive_string_compare(const std::string &s1,
                                      const std::string &s2) {

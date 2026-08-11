@@ -32,6 +32,7 @@ bool is_arg(const std::string &identifier);
 bool is_main(const std::string &identifier);
 bool is_ptr_cast(const std::string &identifier);
 bool is_word_cast(const std::string &identifier);
+bool is_byte_cast(const std::string &identifier);
 // This can probably be buried; I don't think it really needs to be public.
 bool case_insensitive_string_compare(const std::string &s1,
                                      const std::string &s2);

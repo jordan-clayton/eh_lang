@@ -104,6 +104,22 @@ void ASTGlobalString::print_node(size_t depth, std::ostream &out) {
 
 void ASTGlobalString::print_node(size_t depth) { print_node(depth, std::cout); }
 
+void ASTCast::print_node(size_t depth, std::ostream &out) {
+  print_branch_chars(depth, out);
+  out << "ASTCast: " << '\n';
+  print_branch_chars(depth, out);
+  print_location(get_location(), out);
+  print_branch_chars(depth, out);
+  out << "Type: " << ((m_type == CastType::Pointer) ? "Pointer" : "Word")
+      << '\n';
+  print_branch_chars(depth, out);
+  out << "Expr: " << '\n';
+  // This should -never- be null; expect this to be trapped in parsing
+  // if someone tries to write an empty cast.
+  m_expr->print_node(depth + 1, out);
+}
+void ASTCast::print_node(size_t depth) { print_node(depth, std::cout); }
+
 /* This is always a leaf node. */
 void ASTVariableExpr::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
