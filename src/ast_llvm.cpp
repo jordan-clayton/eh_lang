@@ -18,6 +18,16 @@
 // - Function decls
 // - Autovar decls
 // - Extern decls
+// NOTE: ASTGlobal*::codegen, and ASTExprList cannot emit location
+// because they're global-scope and it's not possible to set a trap
+// on their location to stop the program.
+// ** A call to ctx.debug_emit_location() is guarded against this problem,
+//    but there's no need to call it to begin with.
+//
+// ** Similarly for ASTStatementList:
+//  - any collection of statements that exist within a function
+//    are going to emit their location anyway, so there's no
+//    need to call emit_location at the root of a statement block.
 
 // TODO: ASTTwit still needs codegen.
 // ** The node needs major refactoring, so refrain from trying to
@@ -1335,7 +1345,6 @@ void ASTGlobalNumber::codegen(Llctx &ctx) {
 }
 
 void ASTGlobalArray::codegen(Llctx &ctx) {
-  // std::cout << "Processing AST Global Array" << std::endl;
   // Perform the size tiebreak for the allocation
   auto size = std::max(m_size + 1, m_initial_values.size());
 
@@ -1370,16 +1379,19 @@ void ASTGlobalArray::codegen(Llctx &ctx) {
       break;
     }
     case ExprKind::Pointer:
-    case ExprKind::BytePointer: {
+    case ExprKind::BytePointer:
+    case ExprKind::Function: {
       // For either of these, it's a global variable to a constant array,
       // bitcast the first element pointer to.
       init_val = ConstantExpr::getPtrToInt(static_cast<Constant *>(val), type);
       break;
     }
     default:
-      assert(false &&
-             "TODO:Fix parser.y, byte constants should never appear in "
-             "global init lists.");
+      // Foreign shouldn't ever appear
+      // Byte shouldn't ever appear
+      // Unknown is a use-before-declare error
+      // TODO: handle this more appropriately
+      assert(false && "Invalid ExprKind in ASTGlobalArray");
     }
 
     arr_values[i] = init_val;
@@ -1424,7 +1436,6 @@ void ASTGlobalArray::codegen(Llctx &ctx) {
 //         Then reduce the branch to just the size tiebreak and string
 //         resize.
 void ASTGlobalString::codegen(Llctx &ctx) {
-  // std::cout << "Processing AST Global String" << std::endl;
   // Perform the size tiebreak for the allocation
   size_t size;
   std::string str{};
@@ -1484,7 +1495,6 @@ void ASTGlobalString::codegen(Llctx &ctx) {
 //    still be replicated, in some fashion, but it'll require more tables.
 // TODO: look into emulating historical semantics.
 LLVMExprCodegen ASTGlobalIdentifier::codegen(Llctx &ctx) {
-  ctx.debug_emit_location(get_location());
   // Get the pointer value from the ctx global identifier tables.
 
   // These are all guaranteed to be Constant*, so they can be cast and then
@@ -1499,6 +1509,7 @@ LLVMExprCodegen ASTGlobalIdentifier::codegen(Llctx &ctx) {
     val = ctx.get_function(id);
   }
 
+  // This is an error -> return the result once hooked in.
   assert(val && "TODO: handle proper error message for identifier use before "
                 "declare in ASTGlobalIdentifier.");
 
@@ -1560,7 +1571,6 @@ LLVMExprCodegen ASTVariableExpr::codegen(Llctx &ctx) {
 }
 
 LLVMExprCodegen ASTExprList::codegen(Llctx &ctx) {
-  ctx.debug_emit_location(get_location());
   auto size = m_exprs.size();
   auto ptr_size = ctx.mod().getDataLayout().getPointerSizeInBits();
   // This deals exclusively in words.

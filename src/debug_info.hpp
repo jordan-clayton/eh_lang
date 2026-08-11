@@ -77,13 +77,13 @@ struct DebugTypeInfo {
 
 namespace llvm_dwarf {
 class LlvmDebugCtx {
-  std::unique_ptr<LLVMDIBuilder> m_di_builder;
-  LLVMDICompileUnit *m_cu;
-  LLVMDIType *m_word_type;
-  LLVMDIType *m_byte_type;
-  LLVMDIType *m_ptr_type;
-  LLVMDIFile *m_unit;
-  LLVMDIScope *m_current_scope;
+  std::unique_ptr<LLVMDIBuilder> m_di_builder{};
+  LLVMDICompileUnit *m_cu = nullptr;
+  LLVMDIType *m_word_type = nullptr;
+  LLVMDIType *m_byte_type = nullptr;
+  LLVMDIType *m_ptr_type = nullptr;
+  LLVMDIFile *m_unit = nullptr;
+  LLVMDIScope *m_current_scope = nullptr;
   std::unordered_map<size_t, LLVMDIType *> m_array_type_cache{};
   std::unordered_map<size_t, LLVMDIType *> m_string_type_cache{};
 

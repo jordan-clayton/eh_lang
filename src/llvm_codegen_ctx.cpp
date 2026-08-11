@@ -98,6 +98,7 @@ void LlvmCodegenCtx::add_goto_label(const std::string &label_name,
 
 LlvmCodegenCtx::LlvmCodegenCtx(fs::path file_path, bool debug)
     : m_file_path{std::move(file_path)} {
+
   m_ctx = std::make_unique<LLVMCtx>();
   m_module = std::make_unique<LLVMMod>(m_file_path.string(), *m_ctx);
   m_builder = std::make_unique<LLVMBuilder>(*m_ctx);

@@ -84,6 +84,7 @@ LLVMDIType *LlvmDebugCtx::get_string_type(size_t size) {
 // --> this is "runtime version"
 //
 LlvmDebugCtx::LlvmDebugCtx(const fs::path &file_name, Module &mod) {
+  assert(!file_name.empty() && "Empty file in debug ctx.");
   m_di_builder = std::make_unique<DIBuilder>(mod);
   m_cu = m_di_builder->createCompileUnit(
       DW_LANG_C,
@@ -120,11 +121,14 @@ void LlvmDebugCtx::emit_location(const SourceLocation *loc,
     builder.SetCurrentDebugLocation(DebugLoc());
     return;
   }
+  // If we're in the global scope, don't emit the breakpoint,
+  // since it's not possible to break--> and llvm is going to
+  // loudly segfault or worse.
+  if (!m_current_scope) {
+    return;
+  }
 
-  // Since the only two scopes in this language are fn and global,
-  // there isn't a need for a stack.
-  // m_cu is "global scope"
-  DIScope *scope = (m_current_scope) ? m_current_scope : m_cu;
+  DIScope *scope = m_current_scope;
 
   builder.SetCurrentDebugLocation(
       DILocation::get(scope->getContext(), loc->line, loc->col, scope));

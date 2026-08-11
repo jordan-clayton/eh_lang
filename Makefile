@@ -108,15 +108,15 @@ hello: ehlang stdlib
 	$(BUILD)/ehlang -o hello -g	$(EXAMPLES)/hello.eh $(STDLIB)/libeh.a
 
 .PHONY: matrix
-matrix: ehlang
+matrix: ehlang stdlib
 	$(BUILD)/ehlang -o matrix -g $(EXAMPLES)/matrix.eh $(STDLIB)/libeh.a
 
 .PHONY: select 
-select: ehlang
+select: ehlang stdlib
 	$(BUILD)/ehlang -o select -g $(EXAMPLES)/select.eh $(STDLIB)/libeh.a
 
 .PHONY:fib 
-fib: fib 
+fib:ehlang stdlib
 	$(BUILD)/ehlang -o fib -g $(EXAMPLES)/fib.eh $(STDLIB)/libeh.a
 
 .PHONY: run_hello
