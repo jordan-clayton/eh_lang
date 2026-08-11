@@ -1084,6 +1084,21 @@ bool generate_main_entry_point(Llctx &ctx) {
   auto fn =
       Function::Create(f_type, Function::ExternalLinkage, "main", ctx.mod());
 
+  // Handle setting OptimizeForSize/MinSize depending on what's set in the
+  // codegen ctx
+  switch (ctx.size_opt()) {
+  case SizeOpt::SmallSize: {
+    fn->addFnAttr(Attribute::OptimizeForSize);
+    break;
+  }
+  case SizeOpt::Minsize: {
+    fn->addFnAttr(Attribute::MinSize);
+    break;
+  }
+  default:
+    break;
+  }
+
   // Create a basic block.
   auto bb = BasicBlock::Create(ctx.ctx(), "main", fn);
   ctx.builder().SetInsertPoint(bb);
@@ -1155,16 +1170,29 @@ void ASTFnDefn::codegen(Llctx &ctx) {
   auto fn =
       Function::Create(f_type, Function::ExternalLinkage, fn_name, ctx.mod());
 
+  // Handle setting OptimizeForSize/MinSize depending on what's set in the
+  // codegen ctx
+  switch (ctx.size_opt()) {
+  case SizeOpt::SmallSize: {
+    fn->addFnAttr(Attribute::OptimizeForSize);
+    break;
+  }
+  case SizeOpt::Minsize: {
+    fn->addFnAttr(Attribute::MinSize);
+    break;
+  }
+  default:
+    break;
+  }
+
   // NOTE: fn -> addAttribute(Attribute::MustProgress); can be used
   // to get the optimizer to scrub infinite loops/gotos.
   // --This isn't -really- part of the language; it's a C thing, so I'm
-  // hesitant
-  //   to slap that on, but it could be a decision to be exposed if a
+  //   hesitant to slap that on, but it could be a decision to be exposed if a
   //   "modernize" toggle is implemented.
   //
-  // TODO:
-  // *** If Os/Oz are set (add this info to the llctx),
-  //     this needs to addAttribute(...), see LlvmIrDriver optimize.
+  // -- *** Since ASTRepeat is a construct in this language,
+  //    I don't think it's truly correct to add MustProgress.
 
   // Create the starting block
   auto bb = BasicBlock::Create(ctx.ctx(), "entry", fn);

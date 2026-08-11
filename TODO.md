@@ -1,6 +1,18 @@
 # TODO:
 
 ## AST refactor:
+- Add nodes for ASTPointerCast, ASTWordCast for casting directives
+- (member is a unique_ptr to ASTExpr)
+- ExprKind is Pointer (regardless of Array/Pointer separation for tracking)
+- .Ptr()/.Wrd() are nonsensical and should just return an error.
+ - This should be caught in parsing
+ - Treat this as an invariant in AST methods
+- Refactor all AST codegen methods to return a Result and
+  propagate said result the moment there's a switch from the
+  happy path to the sad path :(
+
+- Swap all non-invariant asserts/errors/printing to stderr to
+  emit an error through the LlvmCodegenContext
 ### REQUIRES: thinking
 ### COUPLED WITH: Lexer/Parser refactor:
 - Refactor ASTTwit/ASTTwitOps to strip down the abstraction
@@ -10,30 +22,29 @@
    tweaked until it has to be
 - Double check the spec when it comes to twit-statements
  - I don't remember off-hand, but there's some weird semantics to pay attention to
-### REQUIRES: Drivers and Contexts, Name Collisions 
-- Refactor all AST codegen methods to return a Result and
-  propagate said result the moment there's a switch from the
-  happy path to the sad path :(
-
-- Swap all non-invariant asserts/errors/printing to stderr to
-  emit an error through the LlvmCodegenContext
-
-- Add nodes for Word and Pointer casting directives
-- Codegen is Expr and the ExprKind should return appropriate kind
- - This will still be correct before separating arrays/pointers
 
 ## Lexer/Parser refactor:
-- Expose a way to set an explict EhError member in ParserDriver (std::optional)
 - Set all manual (semantic) errors to set the appropriate EhError
-- Set yy::Parser::error to call the errors::emit_* function.
+- ** Look at setting yy::Parser::error() to instead set an EhError in the driver
+ - Iirc yyterminate() always follows yy::Parser::error() when called implicitly
 - Look into whether it's possible to act when either flex/bison hit 
   a syntax/grammar error during parsing; they both have the driver as a 
   class parameter.
-- Look at overriding yyerror() to set the parser error before
+- ^^^ -> Look at overriding yyerror() to set the parser error before
   calling yyterminate().
 - Look into whether it's possible to get the received/expected tokens
   and swap them back to their plaintext definitions.
   ** internal tokens are -not- helpful to the user.
+
+- .Arg() with no argument should probably be treated as invalid
+ - Catch this in parsing, set an error member and terminate parsing
+
+- Change helper functions to return a result instead.
+  If they're Err, they should be some flavour of error class that can be
+  set in the ParserDriver + then terminate parsing
+
+- Similarly for any helper functions that validate semantics,
+  use Results so that errors can, more quickly, escape parsing without crashing.
 
 ## Pointer tracking (LlvmCodegenCtx):
 ### REQUIRES: AST refactor
@@ -52,11 +63,13 @@
  - Extract the error and pass to emit_error on error.
  - Signature should most likely be: <fs::path, EhCompilationError>
  - (EhCompilationError can be constructed with or without location data)
-- Move driver code out of main and into a separate file
-- Easiest would most likely be driver.hpp
 - Refactor the temp directory/extension stuff/compiler loop
   to reduce code -and state- duplication (output file paths coherence is error-prone)
-
+- Move driver code out of main and into a separate file
+- Easiest would most likely be driver.hpp
+ - A driver class to run the entire compiler would
+   allow access to a cached temporary file path
+ - *** heavily consider this pls.
 - Factor out the sifting of compilation vs linking units to CompilerContext
 - Expose a flag in CompilerContext to compile single-threaded only
 - Parallelize the compilation loop for multi-threaded compilation
@@ -65,6 +78,15 @@
 ## CompilerContext:
 - Decide whether to warn-by-default
 - Expose a flag to turn warnings on/off based on the above tack
+### REQUIRES: Clean up main -> Compiler driver class
+- If building a full Compiler driver class, the CompilerContext really
+  isn't super necessary as an object that floats around
+- It might be best as a member of said Compiler driver class
+
+- If so, look at additional classes that either take the compiler context
+  or have an overload that does
+ - Swap that to only taking in the data members and let the Compiler driver
+   class call its context getters to inject the data.
 
 ## Clean up codebase:
 ### REQUIRES: all of the above TODO's completed.
@@ -93,12 +115,19 @@
 
  - Perhaps it's best to expose a -no-std flag in the compiler to turn off
    static linking with the stdlib (fixes the above two tacks)
+  - Makefile can supply -no-std and link explicitly with libeh.a
 
  - If folks want no std, they need to implement an .Equal, and
    .Enable .Disable functions for string-select, enable, disable to work
 
 ## Name Mangling Leftovers:
 - Consider only prefixing stdlib/function/extern identifiers.
+ - Autovars don't need to be mangled, but functions will be
+ - Separating mangling to skip autovars doesn't really solve problems
+   and makes lookups a lot more fragile 
+   (eg. fn has to try mangled vs non-mangled, same for all lookups really)
+ - I don't really think it's beneficial to do this, but it might become 
+   necessary, so keep it in mind
 - Test additional dot-substitution
 
 ## README:

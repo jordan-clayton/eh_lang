@@ -225,7 +225,8 @@ void process_file(CompilerContext const &ctx, const fs::path &file) {
 
   // Construct an IR driver to perform the codegen.
   // ** Move the ParseOutput (infile + ast) into the constructor.
-  auto ir_driver = LlvmIrDriver(std::move(program), ctx.debug_symbols());
+  auto ir_driver = LlvmIrDriver(std::move(program), ctx.debug_symbols(),
+                                to_size_opt(ctx.optimization_level()));
 
   // It'd be lovely if C++ had shadowing, but
   // this is fine.
@@ -286,6 +287,9 @@ void process_file(CompilerContext const &ctx, const fs::path &file) {
   }
 }
 
+// TODO: this can use the result type to return
+// Result<void*, EhCompilationError> or similar.
+// or just return an integer and cast an error code.
 void collect_translation_units(const std::vector<fs::path> &o_files) {
   for (const auto &file : o_files) {
     // We want to "rename" the fully qualified file path

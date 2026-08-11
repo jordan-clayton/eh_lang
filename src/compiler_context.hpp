@@ -1,4 +1,5 @@
 #pragma once
+#include "optimization_level.hpp"
 #include <iostream>
 #include <string>
 #include <vector>
@@ -7,12 +8,6 @@
 // ** add a tack to suppress warnings:
 //  - Warnings by default is something I prefer, and with a difficult language
 //    such as this one, I think it might be appreciated.
-
-// ** llvm's own OptimizationLevel enum will conflict with this one
-// so it's easiest to just call the enum something different.
-enum class OptLevel { Zero, One, Two, Three, S, Z };
-// See compiler_context.cpp for implementation.
-std::ostream &operator<<(std::ostream &out, OptLevel const &level);
 
 // TODO: expose a -c for "don't link, output .o only"
 class CompilerContext {

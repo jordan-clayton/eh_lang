@@ -1,32 +1,6 @@
 #include "compiler_context.hpp"
 #include <string>
 
-std::ostream &operator<<(std::ostream &out, OptLevel const &level) {
-  switch (level) {
-  case OptLevel::Zero:
-    out << "O0";
-    break;
-  case OptLevel::One:
-    out << "O1";
-    break;
-  case OptLevel::Two:
-    out << "02";
-    break;
-  case OptLevel::Three:
-    out << "O3";
-    break;
-  case OptLevel::S:
-    out << "Os";
-    break;
-  case OptLevel::Z:
-    out << "Oz";
-    break;
-  default:
-    break;
-  }
-  return out;
-}
-
 CompilerContext::CompilerContext(int argc, char **argv) {
 
   // If there's nothing provided at all, we have an initialization failure.

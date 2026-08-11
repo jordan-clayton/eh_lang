@@ -27,6 +27,7 @@
 #pragma GCC diagnostic pop
 
 #include "debug_info.hpp"
+#include "optimization_level.hpp"
 #include <memory>
 #include <optional>
 #include <string>
@@ -276,6 +277,7 @@ class LlvmCodegenCtx {
 
   // DEBUG SYMBOLS
   std::optional<LlvmDebugCtx> m_debug_ctx;
+  SizeOpt m_size_opt;
 
 public:
   // TODO: Once DTO/pipeline object transformation idea is a bit more mature,
@@ -291,7 +293,9 @@ public:
   // -- Create a function near the OptimizationLevel enum that can map to size
   //    optimization.
 
-  LlvmCodegenCtx(fs::path file_path, bool debug = false);
+  LlvmCodegenCtx(fs::path file_path, bool debug = false,
+                 SizeOpt size_opt = SizeOpt::None);
+
   auto builder() & -> LLVMBuilder & { return *m_builder; }
   auto ctx() & -> LLVMCtx & { return *m_ctx; }
   auto mod() & -> LLVMMod & { return *m_module; }
@@ -308,6 +312,7 @@ public:
   auto word_type() -> LLVMType * { return m_word_type; }
   auto ptr_type() -> LLVMType * { return m_ptr_type; }
   auto byte_type() -> LLVMType * { return m_byte_type; }
+  auto size_opt() const & -> const SizeOpt & { return m_size_opt; }
 
   void finalize_debug() {
     assert(m_debug_ctx &&

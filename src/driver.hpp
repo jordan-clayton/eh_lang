@@ -1,5 +1,7 @@
 #pragma once
 #include "ast.hpp"
+// This transitively brings in OptimizationLevel
+// ** if that changes in some fashion, just bring in optimization_level.hpp
 #include "compiler_context.hpp"
 // Note: this brings in a lot of llvm stuff :<
 // (The optimize->finalize step of the pipeline will also bring in a
@@ -131,14 +133,16 @@ class LlvmIrDriver {
 public:
   LlvmIrDriver() = delete;
   LlvmIrDriver(fs::path mod_name, std::unique_ptr<ASTStatement> ast,
-               bool debug_symbols = false)
-      : m_llvm_ctx{std::move(mod_name), debug_symbols}, m_ast{std::move(ast)} {
+               bool debug_symbols = false, SizeOpt size_opt = SizeOpt::None)
+      : m_llvm_ctx{std::move(mod_name), debug_symbols, size_opt},
+        m_ast{std::move(ast)} {
     // It should never be possible to construct this with a null AST.
     assert(m_ast && "Invalid AST passed into LlvmIrDriver");
   }
 
-  LlvmIrDriver(ParseOutput out, bool debug_symbols = false)
-      : m_llvm_ctx{std::move(out.consume_file_path()), debug_symbols},
+  LlvmIrDriver(ParseOutput out, bool debug_symbols = false,
+               SizeOpt size_opt = SizeOpt::None)
+      : m_llvm_ctx{std::move(out.consume_file_path()), debug_symbols, size_opt},
         m_ast{std::move(out.consume_ast())} {
     // Take ownership of the ParseOutput and drop it
     // at the end of the constructor.
