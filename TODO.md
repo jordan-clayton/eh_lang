@@ -120,6 +120,43 @@
  - If folks want no std, they need to implement an .Equal, and
    .Enable .Disable functions for string-select, enable, disable to work
 
+
+## STDLIB:
+### Can be done in parallel/on breaks from work on compiler
+### SIGNALS: Enable/Disable
+- Enable/Disable need -some- form of implementation for user platforms
+- At -least- linux/posix can be implemented with signal.h + pthread_sigmask()
+- sigprocmask() is single-threaded only; use pthread_sigmask() always.
+- MacOs should be fine with the same impl
+- Windows requires Windows Api
+- Arbitrary x86 -can- explicitly disable/enable interrupts
+### IO:
+- Group libc shims for io into one file (currently is marked stdlib.c)
+- i.e. rename the one in libc.
+- Write some more shims for common libc (eg. stroull, atoi etc).
+- chdir() is -in- the eh stdlib.
+### TimeVec, etc from Thoth manual:
+- Figure out what these might've been for
+- These -can- be implemented using Eh and they'll link properly
+ - i.e. just create a module of global identifiers that match
+ - TimeVec is assumed to be a word array of a particular size
+- The make-vector that heap-allocates can easily be done with malloc
+ - Write a shim
+### Floating point:
+- Preprocessor ifdef typedef on float size based on size of word:
+- Functions to:
+ - Create floats
+ - Arithmetic on floats
+ - Print floats
+ - Truncate to integer
+ - (to use floating point registers)
+- Machines without native floating point will require an implementation
+ - Consider that TODO
+ - i.e. This would be a lot of work:
+    - The IEEE floating point standards are representable
+    - It is possible to do it in Eh with bit manipulation
+    - (it's probably easier to keep it in the same C file though)
+
 ## Name Mangling Leftovers:
 - Consider only prefixing stdlib/function/extern identifiers.
  - Autovars don't need to be mangled, but functions will be
