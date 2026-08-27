@@ -18,7 +18,7 @@ LIBDIR=usr/local/lib
 # Currently hard-set to 22; it needs to be >= 17 for opaque pointers
 # -> libs all is extremely heavy and unnecessary for now.
 # -> only bring in when exposing other targets.
-LLVM := $(shell llvm-config-22 --cxxflags --ldflags --system-libs --libs core native)
+LLVM := $(shell llvm-config --cxxflags --ldflags --system-libs --libs core native)
 
 # This should instead probably be "find"
 # -> when organzing source files, remember to change this to find.

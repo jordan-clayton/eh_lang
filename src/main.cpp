@@ -310,6 +310,23 @@ void collect_translation_units(const std::vector<fs::path> &o_files) {
     //    emit a message to the user based on said code.
     //  - For now, throwing is fine, but this will need to change by first
     //  release.
-    fs::rename(file, file_name);
+
+    // *** NOTE: this will fail on any system where /tmp is in RAM and not on
+    //     disk. fs::rename can't be used to move files across drives/partitions
+    // ** TODO: remove this later when new system is set up pls.
+    // fs::rename(file, file_name);
+    
+    // TODO: set this up more nicely pls. 
+    std::error_code ec; 
+   
+    // Try an atomic rename first. 
+    fs::rename(file, file_name, ec);
+    if (!ec) return; // Success, jump out!
+    
+    // Otherwise, assume it's a cross-device link problem
+    // Perform fs::copy
+    // TODO: add error codes so this won't throw. 
+    // src, dest, copy-type (clobber)
+    fs::copy(file, file_name, fs::copy_options::overwrite_existing); 
   }
 }
