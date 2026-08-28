@@ -35,6 +35,7 @@
 
 - .Arg() with no argument should probably be treated as invalid
  - Catch this in parsing, set an error member and terminate parsing
+  - NO: just warn if warning flags are on && implement best-effort UB.
 
 - Change helper functions to return a result instead.
   If they're Err, they should be some flavour of error class that can be
@@ -42,6 +43,7 @@
 
 - Similarly for any helper functions that validate semantics,
   use Results so that errors can, more quickly, escape parsing without crashing.
+  - Keep the restriction's loose here; what can compile, should compile.
 
 ## Pointer tracking (LlvmCodegenCtx):
 - Separate pointer/array into separate types

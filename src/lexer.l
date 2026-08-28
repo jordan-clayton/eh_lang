@@ -1,8 +1,7 @@
 %{
 
   #include<string>
-  /* TODO: swap this to the errors module once written */
-  #include<iostream>
+  #include <sstream>
   #include "parser.hpp"
 
   /* This has to match the signature defined in parser.y 
@@ -10,8 +9,9 @@
      and this will make it such that it's easier to
      control the AST generation in parser.y
 
-     NOTE: ParserDriver doesn't need to be exposed to the lexer for any reason,
-     I don't think -> TODO: try removing it.
+     TODO: Refactor all calls to yyterminate to, instead, log the error information
+     and set an error in ParserDriver.
+
   */
   
   #define YY_DECL yy::Parser::symbol_type yylex(yyscan_t yyscanner, yy::location& loc, class ParserDriver& driver)
@@ -88,7 +88,9 @@ ALPHA_CHARACTER ([\._]|{LETTER})
      /* TODO: other control characters.*/
       {
         // TODO: swap this over to the error module once impemented.
-        std::cerr << loc << ": " << "INVALID MODERN CONTROL CHARACTER " << "\\"<< ch <<" "<< std::endl;
+        std::stringstream istream("Invalid modern control character: ");
+        istream << "\\" << ch;
+        driver.set_parse_error(loc.begin.line, loc.begin.column, istream.str());
         yyterminate();
       }
       default: break;
@@ -215,9 +217,9 @@ ALPHA_CHARACTER ([\._]|{LETTER})
    /* Create a string from yytext. */
    std::string identifier{yytext};
    if (identifier.size() > IDENTIFIER_LIMIT){
-   /* TODO: swap this out with the proper error function once errors module finished. */
-     std::cerr << loc << ": " << "INVALID IDENTIFIER SIZE: " << identifier.size()
-      << "Must be lower than " << IDENTIFIER_LIMIT << std::endl;
+      std::stringstream istream("Invalid identifier size: ");
+      istream << identifier.size() << "Must be lower than " << IDENTIFIER_LIMIT;
+      driver.set_parse_error(loc.begin.line, loc.begin.column, istream.str());
       yyterminate();
    }
    
@@ -256,8 +258,8 @@ ${HEX_DIGIT}+ {
 [[:space:]] { /* Eat whitespace */ }
 
 .       { 
-  /* TODO: this needs to call the appropriate error function once implemented. */
-  std::cerr << loc << ": " << "Unknown token!" << " " << yytext << std::endl; yyterminate();
+  driver.set_parse_error(loc.begin.line, loc.begin.column, std::string("Unknown token: ") + yytext);
+  yyterminate();
 }
 
 %%

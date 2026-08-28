@@ -84,6 +84,12 @@ using namespace llvm;
 using namespace eh_mangle;
 using Llctx = LlvmCodegenCtx;
 
+// This is mainly just to speed up typing factory methods
+// -Changing the method signatures will just make things too confusing.
+using ExprResult = Result<LLVMExprCodegen, errors::EhErrorLocated>;
+using StatResult = Result<void, errors::EhErrorLocated>;
+using AddrResult = Result<Value *, errors::EhErrorLocated>;
+
 // ------------- UTILITY ------------------------------
 
 // TODO: function to branch on Target architecture + OS to get the
@@ -436,8 +442,9 @@ move_default_case_last(std::vector<std::unique_ptr<ASTStatement>> &cases) {
 
 // NOTE: when pointer-tracking/pointer-promotion is implemented (+ IfContext),
 // Update accordingly when encountering VariableExprs.
-static LLVMExprCodegen binop_assignment(ASTExpr &lhs, ASTExpr &rhs,
-                                        Llctx &ctx) {
+// TODO: remove the assertions; transform into result.
+static Result<LLVMExprCodegen, errors::EhErrorLocated>
+binop_assignment(ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx) {
   // Assert lhs is addr.
   // This assertion is annoying, but until the invariant is enforced in parsing,
   // keep this here to avoid any weirdness/UB.
@@ -451,11 +458,19 @@ static LLVMExprCodegen binop_assignment(ASTExpr &lhs, ASTExpr &rhs,
   if (lhs.type() == ASTType::ASTWordDeref) {
     l_kind = ExprKind::Word;
     auto &node = static_cast<ASTWordDeref &>(lhs);
-    l_addr = node.address(ctx);
+    auto try_addr = node.address(ctx);
+    if (try_addr.is_err())
+      return ExprResult::Err(std::move(try_addr).err());
+
+    l_addr = std::move(try_addr).unwrap();
   } else if (lhs.type() == ASTType::ASTStringDeref) {
     l_kind = ExprKind::Byte;
     auto &node = static_cast<ASTStringDeref &>(lhs);
-    l_addr = node.address(ctx);
+    auto try_addr = node.address(ctx);
+    if (try_addr.is_err())
+      return ExprResult::Err(std::move(try_addr).err());
+
+    l_addr = std::move(try_addr).unwrap();
   } else {
     // Otherwise, we have to perform a symbol lookup.
     auto &node = static_cast<ASTVariableExpr &>(lhs);
@@ -498,28 +513,39 @@ static LLVMExprCodegen binop_assignment(ASTExpr &lhs, ASTExpr &rhs,
   // The rhs will have to be coerced into whatever the lhs is.
   switch (l_kind) {
   case ExprKind::Word: {
-    auto r_eval = rhs.codegen(ctx);
+    auto r_try_eval = rhs.codegen(ctx);
+    if (r_try_eval.is_err())
+      return r_try_eval;
+
+    auto r_eval = std::move(r_try_eval).unwrap();
+
     auto val = cast_to_word(r_eval.val, r_eval.kind, ctx);
     ctx.builder().CreateStore(val, l_addr);
     ret.val = val;
     break;
   }
   case ExprKind::Byte: {
-    auto r_eval = rhs.codegen(ctx);
+    auto r_try_eval = rhs.codegen(ctx);
+    if (r_try_eval.is_err())
+      return r_try_eval;
+
+    auto r_eval = std::move(r_try_eval).unwrap();
+
     auto val = cast_to_byte(r_eval.val, r_eval.kind, ctx);
     ctx.builder().CreateStore(val, l_addr);
     ret.val = val;
     break;
   }
+    // This is a "I did something wrong, not a possible code path."
   default:
     assert(false && "Missing assertion in LHS address/Kind deduction.");
   }
 
-  return ret;
+  return ExprResult::Ok(ret);
 }
 
-static LLVMExprCodegen binop_aug_assign(Binop op, ASTExpr &lhs, ASTExpr &rhs,
-                                        Llctx &ctx) {
+static Result<LLVMExprCodegen, errors::EhErrorLocated>
+binop_aug_assign(Binop op, ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx) {
   auto word_type = ctx.word_type();
   // ASTStringDeref is already enforced during parsing.
   // The other two are not, (yet)
@@ -536,7 +562,11 @@ static LLVMExprCodegen binop_aug_assign(Binop op, ASTExpr &lhs, ASTExpr &rhs,
   if (lhs.type() == ASTType::ASTWordDeref) {
     l_kind = ExprKind::Word;
     auto &node = static_cast<ASTWordDeref &>(lhs);
-    l_addr = node.address(ctx);
+    auto try_addr = node.address(ctx);
+    if (try_addr.is_err())
+      return ExprResult::Err(std::move(try_addr).err());
+
+    l_addr = std::move(try_addr).unwrap();
   } else {
     // Otherwise, we have to perform a symbol lookup.
     auto &node = static_cast<ASTVariableExpr &>(lhs);
@@ -564,7 +594,13 @@ static LLVMExprCodegen binop_aug_assign(Binop op, ASTExpr &lhs, ASTExpr &rhs,
   // => GEP), etc.
   //
   // For now: this can just bitcast to word.
-  auto r_eval = rhs.codegen(ctx);
+
+  auto r_try_eval = rhs.codegen(ctx);
+  if (r_try_eval.is_err())
+    return r_try_eval;
+
+  auto r_eval = std::move(r_try_eval).unwrap();
+
   auto r_val = cast_to_word(r_eval.val, r_eval.kind, ctx);
 
   // Load the lhs
@@ -637,7 +673,7 @@ static LLVMExprCodegen binop_aug_assign(Binop op, ASTExpr &lhs, ASTExpr &rhs,
   }
 
   ret.val = val;
-  return ret;
+  return ExprResult::Ok(ret);
 }
 
 static LLVMExprCodegen expr_relational(Binop op, Type *lhs_type,
@@ -814,8 +850,9 @@ static LLVMExprCodegen expr_arithmetic(Binop op, Type *lhs_type,
   return ret;
 }
 
-static LLVMExprCodegen binop_expr(Binop op, ASTExpr &lhs, ASTExpr &rhs,
-                                  Llctx &ctx) {
+// TODO: refactor non-invariant assertions into result.
+static Result<LLVMExprCodegen, errors::EhErrorLocated>
+binop_expr(Binop op, ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx) {
   // This is required for short-circuiting.
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
   assert(parent_fn && "A ternary can only be inside a function.");
@@ -826,7 +863,14 @@ static LLVMExprCodegen binop_expr(Binop op, ASTExpr &lhs, ASTExpr &rhs,
   // For lazy evaluation & logical exprs.
   auto bool_type = Type::getInt1Ty(ctx.ctx());
 
-  auto l_eval = lhs.codegen(ctx);
+  auto l_try_eval = lhs.codegen(ctx);
+
+  // If we have an error on the lhs, propagate it.
+  if (l_try_eval.is_err())
+    return l_try_eval;
+
+  //   Otherwise, we unwrap the value and proceed to rhs.
+  auto l_eval = std::move(l_try_eval).unwrap();
 
   assert(l_eval.kind != ExprKind::Unknown &&
          "use-before-declare l_eval in binop.");
@@ -853,7 +897,7 @@ static LLVMExprCodegen binop_expr(Binop op, ASTExpr &lhs, ASTExpr &rhs,
   //-------------------------- LOGICAL------------------------------
   //  ** TODO: consider factoring this out into a handler function.
   //     The logic doesn't differ that much to merit them being two
-  //     kung-fu-copy-pastes.
+  //     kung-fu-copy-pastes for both Lor and Land.
   case Binop::Lor: {
     auto l_zero = Constant::getNullValue(lhs_type);
     auto bool_true = ConstantInt::get(bool_type, 1);
@@ -872,7 +916,10 @@ static LLVMExprCodegen binop_expr(Binop op, ASTExpr &lhs, ASTExpr &rhs,
     // Handle else
     ctx.builder().SetInsertPoint(else_bb);
     // Codegen RHS.
-    auto r_eval = rhs.codegen(ctx);
+    auto r_try_eval = rhs.codegen(ctx);
+    if (r_try_eval.is_err())
+      return r_try_eval;
+    auto r_eval = std::move(r_try_eval).unwrap();
     assert(r_eval.kind != ExprKind::Unknown &&
            "Use-before-declare rhs in Lor binop.");
 
@@ -904,7 +951,7 @@ static LLVMExprCodegen binop_expr(Binop op, ASTExpr &lhs, ASTExpr &rhs,
     // Zext it to the word size and return.
     ret.val = ctx.builder().CreateZExt(phi, word_type);
     ret.kind = ExprKind::Word;
-    return ret;
+    return ExprResult::Ok(ret);
   }
   case Binop::Land: {
     auto l_zero = Constant::getNullValue(lhs_type);
@@ -924,7 +971,12 @@ static LLVMExprCodegen binop_expr(Binop op, ASTExpr &lhs, ASTExpr &rhs,
     // Handle else
     ctx.builder().SetInsertPoint(else_bb);
     // Codegen RHS.
-    auto r_eval = rhs.codegen(ctx);
+    auto r_try_eval = rhs.codegen(ctx);
+    if (r_try_eval.is_err())
+      return r_try_eval;
+
+    auto r_eval = std::move(r_try_eval).unwrap();
+
     assert(r_eval.kind != ExprKind::Unknown &&
            "Use-before-declare rhs in Land binop.");
 
@@ -956,7 +1008,7 @@ static LLVMExprCodegen binop_expr(Binop op, ASTExpr &lhs, ASTExpr &rhs,
     // Zext it to the word size and return.
     ret.val = ctx.builder().CreateZExt(phi, word_type);
     ret.kind = ExprKind::Word;
-    return ret;
+    return ExprResult::Ok(ret);
   }
 
   //----------------RELATIONAL
@@ -967,22 +1019,34 @@ static LLVMExprCodegen binop_expr(Binop op, ASTExpr &lhs, ASTExpr &rhs,
   case Binop::Lt:
   case Binop::LtEq: {
     // The rhs has to be evaluated and both sides need to be the same type.
-    auto r_eval = rhs.codegen(ctx);
-    return expr_relational(op, lhs_type, l_eval, r_eval, ctx);
+    auto r_try_eval = rhs.codegen(ctx);
+    if (r_try_eval.is_err())
+      return r_try_eval;
+
+    auto r_eval = std::move(r_try_eval).unwrap();
+    // If we have 2 unwrapped LHS/RHS, things should be assumed to be correct.
+    return ExprResult::Ok(expr_relational(op, lhs_type, l_eval, r_eval, ctx));
   }
 
   //----------------ARITHMETIC.
   // These ones need to do some wonky bits for plus/minus, but the rest are very
   // similar to expr_relational.
+  // ** The function returns -may- need to be moved, but I think
+  //    gcc/clang should be doing copy elision here.
   case Binop::Plus: {
-    auto r_eval = rhs.codegen(ctx);
+    auto r_try_eval = rhs.codegen(ctx);
+    if (r_try_eval.is_err())
+      return r_try_eval;
+
+    auto r_eval = std::move(r_try_eval).unwrap();
+
     // Handle potential pointer arithmetic.
     auto ptr_expr = handle_ptr_arithmetic(l_eval, r_eval, ctx);
 
     // both exprs have to be null if this is true.
     // If they're both null -> return regular expr_arithmetic.
     if (!ptr_expr.first) {
-      return expr_arithmetic(op, lhs_type, l_eval, r_eval, ctx);
+      return ExprResult::Ok(expr_arithmetic(op, lhs_type, l_eval, r_eval, ctx));
     }
 
     // The lhs of the pair is the base pointer.
@@ -1000,17 +1064,22 @@ static LLVMExprCodegen binop_expr(Binop op, ASTExpr &lhs, ASTExpr &rhs,
     ret.kind = ptr.kind;
     ret.val = ctx.builder().CreateInBoundsGEP(word_type, ptr_expr.first,
                                               ptr_expr.second);
-    return ret;
+    return ExprResult::Ok(ret);
   }
   case Binop::Minus: {
-    auto r_eval = rhs.codegen(ctx);
+    auto r_try_eval = rhs.codegen(ctx);
+    if (r_try_eval.is_err())
+      return r_try_eval;
+
+    auto r_eval = std::move(r_try_eval).unwrap();
+
     // Handle potential pointer arithmetic.
     auto ptr_expr = handle_ptr_arithmetic(l_eval, r_eval, ctx);
 
     // both exprs have to be null if this is true.
     // If they're both null -> return regular expr_arithmetic.
     if (!ptr_expr.first) {
-      return expr_arithmetic(op, lhs_type, l_eval, r_eval, ctx);
+      return ExprResult::Ok(expr_arithmetic(op, lhs_type, l_eval, r_eval, ctx));
     }
 
     // The lhs of the pair is the base pointer.
@@ -1042,7 +1111,7 @@ static LLVMExprCodegen binop_expr(Binop op, ASTExpr &lhs, ASTExpr &rhs,
       ret.val = ctx.builder().CreateNeg(ret.val);
     }
 
-    return ret;
+    return ExprResult::Ok(ret);
   }
   case Binop::Mul:
   case Binop::Div:
@@ -1052,8 +1121,13 @@ static LLVMExprCodegen binop_expr(Binop op, ASTExpr &lhs, ASTExpr &rhs,
   case Binop::Bitand:
   case Binop::Bitor:
   case Binop::Xor: {
-    auto r_eval = rhs.codegen(ctx);
-    return expr_arithmetic(op, lhs_type, l_eval, r_eval, ctx);
+    auto r_try_eval = rhs.codegen(ctx);
+    if (r_try_eval.is_err())
+      return r_try_eval;
+
+    auto r_eval = std::move(r_try_eval).unwrap();
+
+    return ExprResult::Ok(expr_arithmetic(op, lhs_type, l_eval, r_eval, ctx));
   }
 
   default:
@@ -1154,7 +1228,7 @@ bool generate_main_entry_point(Llctx &ctx) {
 
 //--------------GLOBAL---------------------------------
 
-void ASTFnDefn::codegen(Llctx &ctx) {
+Result<void, errors::EhErrorLocated> ASTFnDefn::codegen(Llctx &ctx) {
   // Clear the context to start creating a new fn.
   ctx.start_new_function();
 
@@ -1292,8 +1366,12 @@ void ASTFnDefn::codegen(Llctx &ctx) {
   //    been performed when generating the debug info.
   ctx.debug_emit_location(m_block->get_location());
 
+  // TODO: error logic if the block is incorrect, pls.
   // Codegen the body of the function.
-  m_block->codegen(ctx);
+  auto stat_res = m_block->codegen(ctx);
+  if (stat_res.is_err())
+    return stat_res;
+
   // Get the location of the cursor to check if it has a return value.
   auto end_block = ctx.builder().GetInsertBlock();
   if (!end_block->getTerminator()) {
@@ -1330,12 +1408,22 @@ void ASTFnDefn::codegen(Llctx &ctx) {
   if (is_main(m_name)) {
     ctx.alert_has_main();
   }
+
+  // Ok(())
+  return StatResult::Ok();
 }
 
-void ASTGlobalNumber::codegen(Llctx &ctx) {
+Result<void, errors::EhErrorLocated> ASTGlobalNumber::codegen(Llctx &ctx) {
   // Generate the codegen for the value.
-  auto data = m_initial_value->codegen(ctx);
+  auto try_data = m_initial_value->codegen(ctx);
+
+  if (try_data.is_err())
+    return StatResult::Err(std::move(try_data).err());
+
+  auto data = std::move(try_data).unwrap();
+
   // For sanity's sake, assert that data is type word.
+  // *** This could probably actually be result, or possibly removed..
   assert(data.kind == ExprKind::Word &&
          "Type invariant violated in ASTGlobalNumber codegen.");
 
@@ -1370,9 +1458,11 @@ void ASTGlobalNumber::codegen(Llctx &ctx) {
   // ** mangled, given name, fallback name, location
   ctx.add_extern(id, m_name, g_num->getName().str(), g_num, ExprKind::Word,
                  line(), col());
+
+  return StatResult::Ok();
 }
 
-void ASTGlobalArray::codegen(Llctx &ctx) {
+Result<void, errors::EhErrorLocated> ASTGlobalArray::codegen(Llctx &ctx) {
   // Perform the size tiebreak for the allocation
   auto size = std::max(m_size + 1, m_initial_values.size());
 
@@ -1395,7 +1485,12 @@ void ASTGlobalArray::codegen(Llctx &ctx) {
     // ASTExprList is expected to be lowered to an anonymous array and
     // return "Pointer" as its expr kind. All Pointer types need to be
     // constexpr cast to integer.
-    auto data = m_initial_values[i]->codegen(ctx);
+    auto try_data = m_initial_values[i]->codegen(ctx);
+    if (try_data.is_err())
+      return StatResult::Err(std::move(try_data).err());
+
+    auto data = std::move(try_data).unwrap();
+
     auto val = data.val;
     Constant *init_val;
     switch (data.kind) {
@@ -1451,6 +1546,7 @@ void ASTGlobalArray::codegen(Llctx &ctx) {
   // mangled, given name, fallback name, location
   ctx.add_extern(id, m_name, g_arr->getName().str(), g_arr, ExprKind::Pointer,
                  line(), col());
+  return StatResult::Ok();
 }
 
 // NOTE: It's a little bit clearer (and probably faster)
@@ -1463,7 +1559,7 @@ void ASTGlobalArray::codegen(Llctx &ctx) {
 //         string instead of ASTStringConst,
 //         Then reduce the branch to just the size tiebreak and string
 //         resize.
-void ASTGlobalString::codegen(Llctx &ctx) {
+Result<void, errors::EhErrorLocated> ASTGlobalString::codegen(Llctx &ctx) {
   // Perform the size tiebreak for the allocation
   size_t size;
   std::string str{};
@@ -1513,6 +1609,7 @@ void ASTGlobalString::codegen(Llctx &ctx) {
   // mangled, given name, fallback name, location
   ctx.add_extern(id, m_name, g_str->getName().str(), g_str,
                  ExprKind::BytePointer, line(), col());
+  return StatResult::Ok();
 }
 
 // This is not quite the "first-use" semantics per the language.
@@ -1522,7 +1619,8 @@ void ASTGlobalString::codegen(Llctx &ctx) {
 // ** In the interest of historical accuracy, I do think this should
 //    still be replicated, in some fashion, but it'll require more tables.
 // TODO: look into emulating historical semantics.
-LLVMExprCodegen ASTGlobalIdentifier::codegen(Llctx &ctx) {
+Result<LLVMExprCodegen, errors::EhErrorLocated>
+ASTGlobalIdentifier::codegen(Llctx &ctx) {
   // Get the pointer value from the ctx global identifier tables.
 
   // These are all guaranteed to be Constant*, so they can be cast and then
@@ -1544,14 +1642,23 @@ LLVMExprCodegen ASTGlobalIdentifier::codegen(Llctx &ctx) {
   LLVMExprCodegen ret;
   ret.val = val;
   ret.kind = ExprKind::Pointer;
-  return ret;
+  return ExprResult::Ok(ret);
 }
 //--------------EXPRESSIONS-----------------------------
 
-LLVMExprCodegen ASTCast::codegen(Llctx &ctx) {
+Result<LLVMExprCodegen, errors::EhErrorLocated> ASTCast::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
+  // TODO:  Handle this better, pls.
+  // -> this should just return 0.
+
   assert(m_expr && "Null expr in ASTCast.");
-  auto expr = m_expr->codegen(ctx);
+  auto try_expr = m_expr->codegen(ctx);
+  if (try_expr.is_err())
+    // NOTE: this may need to be moved? I don't have a great intuition for
+    // which constructor gets called for return types.
+    return try_expr;
+
+  auto expr = std::move(try_expr).unwrap();
 
   switch (m_type) {
   case CastType::Word: {
@@ -1570,13 +1677,14 @@ LLVMExprCodegen ASTCast::codegen(Llctx &ctx) {
     break;
   }
   }
-  return expr;
+  return ExprResult::Ok(std::move(expr));
 }
 
 // ** maybe propagate unknowns back up to where it's more relevant.
 // -- It's only a bit sticky with function calls, so maybe don't.
 // -- Not sure.
-LLVMExprCodegen ASTVariableExpr::codegen(Llctx &ctx) {
+Result<LLVMExprCodegen, errors::EhErrorLocated>
+ASTVariableExpr::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   // std::cout << "Processing AST VariableExpr" << std::endl;
   // Perform the lookup on the mangled name.
@@ -1622,10 +1730,11 @@ LLVMExprCodegen ASTVariableExpr::codegen(Llctx &ctx) {
     }
   }
 
-  return ret;
+  return ExprResult::Ok(ret);
 }
 
-LLVMExprCodegen ASTExprList::codegen(Llctx &ctx) {
+Result<LLVMExprCodegen, errors::EhErrorLocated>
+ASTExprList::codegen(Llctx &ctx) {
   auto size = m_exprs.size();
   auto ptr_size = ctx.mod().getDataLayout().getPointerSizeInBits();
   // This deals exclusively in words.
@@ -1651,7 +1760,12 @@ LLVMExprCodegen ASTExprList::codegen(Llctx &ctx) {
     // ASTExprList is expected to be lowered to an anonymous array and
     // return "Pointer" as its expr kind. All Pointer types need to be
     // constexpr cast to integer.
-    auto data = m_exprs[i]->codegen(ctx);
+    auto try_data = m_exprs[i]->codegen(ctx);
+    // If any one of these is an error, bail out of codegen entirely.
+    if (try_data.is_err())
+      return try_data;
+    auto data = std::move(try_data).unwrap();
+
     auto val = data.val;
     Constant *init_val;
     switch (data.kind) {
@@ -1690,11 +1804,11 @@ LLVMExprCodegen ASTExprList::codegen(Llctx &ctx) {
   LLVMExprCodegen ret;
   ret.val = anon_arr;
   ret.kind = ExprKind::Pointer;
-  return ret;
+  return ExprResult::Ok(ret);
 }
 
 // The complexity is buried in the above binop functions.
-LLVMExprCodegen ASTBinop::codegen(Llctx &ctx) {
+Result<LLVMExprCodegen, errors::EhErrorLocated> ASTBinop::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   // std::cout << "Processing AST Binop" << std::endl;
   auto binop_cat = binop_category(m_op);
@@ -1712,7 +1826,8 @@ LLVMExprCodegen ASTBinop::codegen(Llctx &ctx) {
   }
 }
 
-LLVMExprCodegen ASTUnaryop::codegen(Llctx &ctx) {
+Result<LLVMExprCodegen, errors::EhErrorLocated>
+ASTUnaryop::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   // std::cout << "Processing ASTUnary" << std::endl;
   // Valid unary operations are:
@@ -1761,20 +1876,29 @@ LLVMExprCodegen ASTUnaryop::codegen(Llctx &ctx) {
       // UB and is an error.
       //
       // For now, do not be a heathen, please.
-      ret.val = node.address(ctx);
+      auto try_addr = node.address(ctx);
+      if (try_addr.is_err())
+        return ExprResult ::Err(std::move(try_addr).err());
+      ret.val = std::move(try_addr).unwrap();
     } else if (type == ASTType::ASTStringDeref) {
       auto &node = *static_cast<ASTStringDeref *>(m_expr.get());
       // Again, this is best-effort, but there are more rules in place.
       // The LHS must be the absolute pointer and thus
       // scalar{ptr} is UB and will be a runtime error.
-      ret.val = node.address(ctx);
+      auto try_addr = node.address(ctx);
+      if (try_addr.is_err())
+        return ExprResult::Err(std::move(try_addr).err());
+      ret.val = std::move(try_addr).unwrap();
     } else {
       assert(false && "Cannot take address of rvalue.");
     }
     break;
   }
   case Unop::Neg: {
-    auto expr = m_expr->codegen(ctx);
+    auto try_expr = m_expr->codegen(ctx);
+    if (try_expr.is_err())
+      return try_expr;
+    auto expr = std::move(try_expr).unwrap();
     // Since it's not explicitly defined, this could just bitcast to word
     // and be done with it.
     // --the caller has to then bitcast back to what it needs to be if the
@@ -1807,7 +1931,12 @@ LLVMExprCodegen ASTUnaryop::codegen(Llctx &ctx) {
   case Unop::Lnot: {
     // This return type has to be "word", since logical not is either 0 or 1
     ret.kind = ExprKind::Word;
-    auto expr = m_expr->codegen(ctx);
+    auto try_expr = m_expr->codegen(ctx);
+    if (try_expr.is_err())
+      return try_expr;
+
+    auto expr = std::move(try_expr).unwrap();
+
     auto val = cast_to_word(expr.val, expr.kind, ctx);
     // ICmp it with 0 to create logical not.
     // This is i1, so it needs to be zexted back.
@@ -1818,7 +1947,12 @@ LLVMExprCodegen ASTUnaryop::codegen(Llctx &ctx) {
   case Unop::Bitnot: {
     // This one can be whatever the original type was, but needs pointer
     // casting.
-    auto expr = m_expr->codegen(ctx);
+    auto try_expr = m_expr->codegen(ctx);
+    if (try_expr.is_err())
+      return try_expr;
+
+    auto expr = std::move(try_expr).unwrap();
+
     ret.kind = expr.kind;
     switch (expr.kind) {
     // This will just operate on the type itself.
@@ -1846,7 +1980,7 @@ LLVMExprCodegen ASTUnaryop::codegen(Llctx &ctx) {
     assert(false && "Invalid unop in ASTUnop codegen.");
   }
 
-  return ret;
+  return ExprResult::Ok(ret);
 }
 
 // NOTE: as mentioned above the InBounds contract is not enforced by llvm.
@@ -1856,7 +1990,7 @@ LLVMExprCodegen ASTUnaryop::codegen(Llctx &ctx) {
 // --i.e. test on correct programs first to make sure the implementation is
 // correct.
 //
-Value *ASTWordDeref::address(Llctx &ctx) {
+Result<Value *, errors::EhErrorLocated> ASTWordDeref::address(Llctx &ctx) {
   // Get the dereferencing type for the GEP and the load.
   // TODO: this could probably be factored into a utility function,
   // since it's used pretty much everywhere.
@@ -1866,8 +2000,17 @@ Value *ASTWordDeref::address(Llctx &ctx) {
   auto type = Type::getIntNTy(ctx.ctx(), ptr_size);
 
   // Evaluate both halves
-  auto rhs = m_rhs->codegen(ctx);
-  auto lhs = m_lhs->codegen(ctx);
+  auto try_rhs = m_rhs->codegen(ctx);
+  if (try_rhs.is_err())
+    return AddrResult::Err(std::move(try_rhs).err());
+
+  auto rhs = std::move(try_rhs).unwrap();
+
+  auto try_lhs = m_lhs->codegen(ctx);
+  if (try_lhs.is_err())
+    return AddrResult::Err(std::move(try_lhs).err());
+
+  auto lhs = std::move(try_lhs).unwrap();
 
   // Check which half is the absolute pointer.
   // If -both- are pointer, pick the LHS.
@@ -1959,14 +2102,21 @@ Value *ASTWordDeref::address(Llctx &ctx) {
     addr = ctx.builder().CreateInBoundsGEP(type, ptr, rhs.val);
   }
 
-  return addr;
+  return AddrResult::Ok(addr);
 }
 
-LLVMExprCodegen ASTWordDeref::codegen(Llctx &ctx) {
+Result<LLVMExprCodegen, errors::EhErrorLocated>
+ASTWordDeref::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   auto type = ctx.word_type();
-  auto addr = address(ctx);
+  auto try_addr = address(ctx);
 
+  // Bail out of codegen if there's an error.
+  if (try_addr.is_err())
+    return ExprResult::Err(std::move(try_addr).err());
+
+  // Unwrap the value and proceed.
+  auto addr = std::move(try_addr).unwrap();
   // Create the load
   auto load = ctx.builder().CreateLoad(type, addr);
 
@@ -1975,10 +2125,10 @@ LLVMExprCodegen ASTWordDeref::codegen(Llctx &ctx) {
   LLVMExprCodegen ret;
   ret.val = load;
   ret.kind = ExprKind::Word;
-  return ret;
+  return ExprResult::Ok(ret);
 }
 
-Value *ASTStringDeref::address(Llctx &ctx) {
+Result<Value *, errors::EhErrorLocated> ASTStringDeref::address(Llctx &ctx) {
   // Get the dereferencing type.
   auto type = ctx.byte_type();
 
@@ -1990,8 +2140,17 @@ Value *ASTStringDeref::address(Llctx &ctx) {
   // is similar to the ASTWordDeref and the GEP only differs on type.
 
   // Evaluate both halves
-  auto rhs = m_rhs->codegen(ctx);
-  auto lhs = m_lhs->codegen(ctx);
+  auto try_rhs = m_rhs->codegen(ctx);
+  if (try_rhs.is_err())
+    return AddrResult::Err(std::move(try_rhs).err());
+
+  auto rhs = std::move(try_rhs).unwrap();
+
+  auto try_lhs = m_lhs->codegen(ctx);
+  if (try_lhs.is_err())
+    return AddrResult::Err(std::move(try_lhs).err());
+
+  auto lhs = std::move(try_lhs).unwrap();
 
   // Check which half is the absolute pointer.
   // If -both- are pointer, pick the LHS.
@@ -2077,13 +2236,17 @@ Value *ASTStringDeref::address(Llctx &ctx) {
     addr = ctx.builder().CreateInBoundsGEP(type, ptr, rhs.val);
   }
 
-  return addr;
+  return AddrResult::Ok(std::move(addr));
 }
 
-LLVMExprCodegen ASTStringDeref::codegen(Llctx &ctx) {
+Result<LLVMExprCodegen, errors::EhErrorLocated>
+ASTStringDeref::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   auto type = ctx.byte_type();
-  Value *addr = address(ctx);
+  auto try_addr = address(ctx);
+  if (try_addr.is_err())
+    return ExprResult::Err(std::move(try_addr).err());
+  Value *addr = std::move(try_addr).unwrap();
 
   // Create the load
   auto load = ctx.builder().CreateLoad(type, addr);
@@ -2092,7 +2255,7 @@ LLVMExprCodegen ASTStringDeref::codegen(Llctx &ctx) {
   LLVMExprCodegen ret;
   ret.val = load;
   ret.kind = ExprKind::Byte;
-  return ret;
+  return ExprResult::Ok(ret);
 }
 
 // NOTE: the above byte/string dereference impls should have
@@ -2117,7 +2280,8 @@ LLVMExprCodegen ASTStringDeref::codegen(Llctx &ctx) {
 // array, come back to this and factor out the bulk of the top level code +
 // the switch case into a utility function. Most of the code between Pre and
 // PostIncDec is identical.
-LLVMExprCodegen ASTPreIncDec::codegen(Llctx &ctx) {
+Result<LLVMExprCodegen, errors::EhErrorLocated>
+ASTPreIncDec::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   // These are only valid on lvalues/names: ASTWordDeref, ASTVariableExpr,
   // (ASTStringDeref is a byte-name).
@@ -2142,7 +2306,11 @@ LLVMExprCodegen ASTPreIncDec::codegen(Llctx &ctx) {
     auto pre_incr = ConstantInt::get(type, diff, true, false);
     ASTWordDeref &arr = *static_cast<ASTWordDeref *>(m_variable.get());
     // Get the address.
-    auto addr = arr.address(ctx);
+    auto try_addr = arr.address(ctx);
+    if (try_addr.is_err())
+      return ExprResult::Err(std::move(try_addr).err());
+
+    auto addr = std::move(try_addr).unwrap();
     // Create a load
     // & Create an add/sub (+- 1)
     ret.val =
@@ -2151,7 +2319,7 @@ LLVMExprCodegen ASTPreIncDec::codegen(Llctx &ctx) {
     // Create a store
     ctx.builder().CreateStore(ret.val, addr);
     // Return the add/sub
-    return ret;
+    return ExprResult::Ok(ret);
   }
 
   ASTVariableExpr &var = *static_cast<ASTVariableExpr *>(m_variable.get());
@@ -2225,13 +2393,14 @@ LLVMExprCodegen ASTPreIncDec::codegen(Llctx &ctx) {
     assert(false && "TODO: handle error for use-before-declare in PreIncDec.");
   }
 
-  return ret;
+  return ExprResult::Ok(ret);
 }
 
 // TODO: Once the above method gets factored out into a utility function,
 // replace it so that this becomes a function call and then do the
 // subtraction.
-LLVMExprCodegen ASTPostIncDec::codegen(Llctx &ctx) {
+Result<LLVMExprCodegen, errors::EhErrorLocated>
+ASTPostIncDec::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   // These are only valid on lvalues/names: ASTWordDeref, ASTVariableExpr,
   // (ASTStringDeref is a byte-name).
@@ -2256,7 +2425,11 @@ LLVMExprCodegen ASTPostIncDec::codegen(Llctx &ctx) {
     auto pre_incr = ConstantInt::get(type, diff, true, false);
     ASTWordDeref &arr = *static_cast<ASTWordDeref *>(m_variable.get());
     // Get the address.
-    auto addr = arr.address(ctx);
+    auto try_addr = arr.address(ctx);
+    if (try_addr.is_err())
+      return ExprResult::Err(std::move(try_addr).err());
+
+    auto addr = std::move(try_addr).unwrap();
     // Create a load
     // & Create an add/sub (+- 1)
     ret.val =
@@ -2265,7 +2438,7 @@ LLVMExprCodegen ASTPostIncDec::codegen(Llctx &ctx) {
     // Create a store
     ctx.builder().CreateStore(ret.val, addr);
     // Return the add/sub
-    return ret;
+    return ExprResult::Ok(ret);
   }
 
   ASTVariableExpr &var = *static_cast<ASTVariableExpr *>(m_variable.get());
@@ -2347,10 +2520,10 @@ LLVMExprCodegen ASTPostIncDec::codegen(Llctx &ctx) {
     assert(false && "TODO: handle error for use-before-declare in PostIncDec.");
   }
 
-  return ret;
+  return ExprResult::Ok(ret);
 }
 
-LLVMExprCodegen ASTFnCall::codegen(Llctx &ctx) {
+Result<LLVMExprCodegen, errors::EhErrorLocated> ASTFnCall::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
 
   auto word_type = ctx.word_type();
@@ -2384,12 +2557,21 @@ LLVMExprCodegen ASTFnCall::codegen(Llctx &ctx) {
       callee.val = f_callee.getCallee();
     } else {
       // Otherwise, try for a function/array address.
-      callee = m_lvalue->codegen(ctx);
+      auto try_callee = m_lvalue->codegen(ctx);
+      if (try_callee.is_err())
+        return try_callee;
+
+      callee = std::move(try_callee).unwrap();
     }
   } else {
-    callee = m_lvalue->codegen(ctx);
+    auto try_callee = m_lvalue->codegen(ctx);
+    if (try_callee.is_err())
+      return try_callee;
+
+    callee = std::move(try_callee).unwrap();
   }
 
+  // TODO: refactor into Result::Err.
   assert(callee.kind != ExprKind::Byte &&
          "Byte should never be lvalue in fncall.");
   assert(callee.kind != ExprKind::Unknown &&
@@ -2414,7 +2596,13 @@ LLVMExprCodegen ASTFnCall::codegen(Llctx &ctx) {
   args.reserve(m_args.size());
 
   for (auto &arg : m_args) {
-    auto expr = arg->codegen(ctx);
+    auto try_expr = arg->codegen(ctx);
+
+    // If we hit an error processing any of the arguments, bail out.
+    if (try_expr.is_err())
+      return try_expr;
+
+    auto expr = std::move(try_expr).unwrap();
     args.push_back(cast_to_word(expr.val, expr.kind, ctx));
   }
 
@@ -2430,9 +2618,9 @@ LLVMExprCodegen ASTFnCall::codegen(Llctx &ctx) {
   ret.val =
       ctx.builder().CreateCall(f_type, callee.val, {argc, argv}, "calltmp");
 
-  return ret;
+  return ExprResult::Ok(ret);
 }
-LLVMExprCodegen ASTNumber::codegen(Llctx &ctx) {
+Result<LLVMExprCodegen, errors::EhErrorLocated> ASTNumber::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   // Get the target's "word" size.
   auto ptr_size = ctx.mod().getDataLayout().getPointerSizeInBits();
@@ -2447,10 +2635,10 @@ LLVMExprCodegen ASTNumber::codegen(Llctx &ctx) {
   LLVMExprCodegen ret;
   ret.val = val;
   ret.kind = ExprKind::Word;
-  return ret;
+  return ExprResult::Ok(ret);
 }
 
-LLVMExprCodegen ASTByte::codegen(Llctx &ctx) {
+Result<LLVMExprCodegen, errors::EhErrorLocated> ASTByte::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   // NOTE: this requires llvm version > 22.
   // -- for now just use getInt8Ty
@@ -2465,7 +2653,7 @@ LLVMExprCodegen ASTByte::codegen(Llctx &ctx) {
   // Adding a byte to a word is legal, so the rhs needs to be
   // cast and sign-extended before the add.
   ret.kind = ExprKind::Byte;
-  return ret;
+  return ExprResult::Ok(ret);
 }
 
 // I -think-? This is correct?  I'm not sure.
@@ -2473,7 +2661,8 @@ LLVMExprCodegen ASTByte::codegen(Llctx &ctx) {
 // Private Linkage here to keep all interned string constants that aren't
 // ASTGlobalString within the current translation unit.
 // ASTGlobalString needs to be handled differently.
-LLVMExprCodegen ASTStringConst::codegen(Llctx &ctx) {
+Result<LLVMExprCodegen, errors::EhErrorLocated>
+ASTStringConst::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   // This creates a constant string array to be
   // emplaced in the global ".data" section
@@ -2504,7 +2693,7 @@ LLVMExprCodegen ASTStringConst::codegen(Llctx &ctx) {
   LLVMExprCodegen ret;
   ret.val = anon_arr;
   ret.kind = ExprKind::BytePointer;
-  return ret;
+  return ExprResult::Ok(ret);
 }
 
 // ** Expect this to actually never "codegen"
@@ -2518,12 +2707,13 @@ LLVMExprCodegen ASTStringConst::codegen(Llctx &ctx) {
 //    concrete strings for most of everything.
 // ** (i.e. remove ASTTwitOp and handle everything in ASTTwit.)
 // TODO: ASTTwitOp::codegen
-LLVMExprCodegen ASTTwitOp::codegen(Llctx &ctx) {
+Result<LLVMExprCodegen, errors::EhErrorLocated> ASTTwitOp::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   assert(false && "TODO: Finish ASTTwitOp");
 }
 
-LLVMExprCodegen ASTTernary::codegen(Llctx &ctx) {
+Result<LLVMExprCodegen, errors::EhErrorLocated>
+ASTTernary::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   auto type = ctx.word_type();
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
@@ -2532,7 +2722,11 @@ LLVMExprCodegen ASTTernary::codegen(Llctx &ctx) {
   auto else_bb = BasicBlock::Create(ctx.ctx(), "else", parent_fn);
   auto merge = BasicBlock::Create(ctx.ctx(), "else", parent_fn);
 
-  auto cond_eval = m_test->codegen(ctx);
+  auto try_cond_eval = m_test->codegen(ctx);
+  if (try_cond_eval.is_err())
+    return try_cond_eval;
+
+  auto cond_eval = std::move(try_cond_eval).unwrap();
   // This is a "check for nonzero" to get i1 (boolean)
   Value *cmp = cast_to_word(cond_eval.val, cond_eval.kind, ctx);
 
@@ -2545,14 +2739,22 @@ LLVMExprCodegen ASTTernary::codegen(Llctx &ctx) {
   // Switch to the else block, evaluate the expression and cache in a
   // variable for PN
   ctx.builder().SetInsertPoint(else_bb);
-  auto else_val = m_else->codegen(ctx);
+  auto try_else_val = m_else->codegen(ctx);
+  if (try_else_val.is_err())
+    return try_else_val;
+
+  auto else_val = std::move(try_else_val).unwrap();
   else_bb = ctx.builder().GetInsertBlock();
   // Create an unconditional branch to "merge"
   ctx.builder().CreateBr(merge);
 
   // Do the same for "then"
   ctx.builder().SetInsertPoint(then);
-  auto then_val = m_then->codegen(ctx);
+  auto try_then_val = m_then->codegen(ctx);
+  if (try_then_val.is_err())
+    return try_then_val;
+
+  auto then_val = std::move(try_then_val).unwrap();
   then = ctx.builder().GetInsertBlock();
   ctx.builder().CreateBr(merge);
 
@@ -2583,14 +2785,14 @@ LLVMExprCodegen ASTTernary::codegen(Llctx &ctx) {
   LLVMExprCodegen ret;
   ret.val = phi;
   ret.kind = kind;
-  return ret;
+  return ExprResult::Ok(ret);
 }
 // -------------STATEMENTS-------------------------------
 //
 // NOTE: statements might make more sense to be void.
 //    -- If these all end up returning nullptr (lol),
 //    -- then switch the function signature.
-void ASTAuto::codegen(Llctx &ctx) {
+Result<void, errors::EhErrorLocated> ASTAuto::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   // -> Loop through and codegen everything
   // -> Variable declarations are statements and update the symbol tables
@@ -2600,9 +2802,15 @@ void ASTAuto::codegen(Llctx &ctx) {
   // basic block to get via the parent.
 
   for (auto &var : m_names) {
+    // NOTE: this assert can probably be removed;
+    // it shouldn't be possible by the grammar for this to be null.
     assert(var && "Null pointer in ASTAuto node.");
-    var->codegen(ctx);
+
+    auto res = var->codegen(ctx);
+    if (res.is_err())
+      return res;
   }
+  return StatResult::Ok();
 }
 
 // NOTE: since names themselves are not technically
@@ -2611,7 +2819,7 @@ void ASTAuto::codegen(Llctx &ctx) {
 //
 // This is less rich for debugging and warnings,
 // the line information is generally most useful.
-void ASTExtern::codegen(Llctx &ctx) {
+Result<void, errors::EhErrorLocated> ASTExtern::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   // NOTE: REMEMBER TO DOCUMENT THIS DECISION.
   // While it's -techincally- a use-before-declare bug if someone extern's a
@@ -2679,6 +2887,7 @@ void ASTExtern::codegen(Llctx &ctx) {
       ctx.add_foreign(id, foreign);
     }
   }
+  return StatResult::Ok();
 }
 
 // TODO: if it's not necessary to emit the debug location
@@ -2687,7 +2896,7 @@ void ASTExtern::codegen(Llctx &ctx) {
 // *** I'm still not sure whether emit_location is just for "break-point"
 // settable,
 //     or whether the variable declaration gives that for free.
-void ASTScalarVariable::codegen(Llctx &ctx) {
+Result<void, errors::EhErrorLocated> ASTScalarVariable::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   // Create an alloca for a "word" at the beginning of the function block.
   // get the parent (function).
@@ -2722,6 +2931,8 @@ void ASTScalarVariable::codegen(Llctx &ctx) {
   // ** mangled, given name, fallback name, location data.
   ctx.add_auto(id, m_name, alloca->getName().str(), alloca, ExprKind::Word,
                line(), col());
+
+  return StatResult::Ok();
 }
 
 // TODO: if it's not necessary to emit the debug location
@@ -2730,7 +2941,7 @@ void ASTScalarVariable::codegen(Llctx &ctx) {
 // *** I'm still not sure whether emit_location is just for "break-point"
 // settable,
 //     or whether the variable declaration gives that for free.
-void ASTArrayVariable::codegen(Llctx &ctx) {
+Result<void, errors::EhErrorLocated> ASTArrayVariable::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   // Create an alloca for an array of words  at the beginning of the
   // function block. get the parent (function).
@@ -2763,6 +2974,7 @@ void ASTArrayVariable::codegen(Llctx &ctx) {
   // ** mangled, given name, fallback name, location data.
   ctx.add_auto(id, m_name, alloca->getName().str(), alloca, ExprKind::Pointer,
                line(), col());
+  return StatResult::Ok();
 }
 
 // TODO: if it's not necessary to emit the debug location
@@ -2771,7 +2983,7 @@ void ASTArrayVariable::codegen(Llctx &ctx) {
 // *** I'm still not sure whether emit_location is just for "break-point"
 // settable,
 //     or whether the variable declaration gives that for free.
-void ASTStringVariable::codegen(Llctx &ctx) {
+Result<void, errors::EhErrorLocated> ASTStringVariable::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   // To my knowledge, llvm uses i8* for its strings, so this
   // will effectively be an i8 array.
@@ -2810,10 +3022,11 @@ void ASTStringVariable::codegen(Llctx &ctx) {
   // ** mangled, given name, fallback name, location data.
   ctx.add_auto(id, m_name, alloca->getName().str(), alloca,
                ExprKind::BytePointer, line(), col());
+  return StatResult::Ok();
 }
 
 // Gotos and labels don't really need to be mangled at all.
-void ASTGoto::codegen(Llctx &ctx) {
+Result<void, errors::EhErrorLocated> ASTGoto::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   auto block = ctx.get_goto_block(m_label);
 
@@ -2830,9 +3043,10 @@ void ASTGoto::codegen(Llctx &ctx) {
       BasicBlock::Create(ctx.ctx(), "unreachable_after_goto", parent_fn);
   // Insert into an arbitrary "dead" basic block.
   ctx.builder().SetInsertPoint(dead_bb);
+  return StatResult::Ok();
 }
 
-void ASTLabel::codegen(Llctx &ctx) {
+Result<void, errors::EhErrorLocated> ASTLabel::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   // Create the start of another "basic block" with insertion point,
   // then place in the Llctx for lookup.
@@ -2848,6 +3062,7 @@ void ASTLabel::codegen(Llctx &ctx) {
   // ** this emits a warning on collisions, only the first label has
   // significance.
   ctx.add_goto_label(m_name, bb->getName().str(), bb, line(), col());
+  return StatResult::Ok();
 }
 
 // I'm not quite sure yet whether all functions
@@ -2857,7 +3072,7 @@ void ASTLabel::codegen(Llctx &ctx) {
 // OR, whether all function returns should instead return
 // a scalar (i.e. Bitcast to size_t here), and then bitcast to what it needs
 // to be, higher up in the tree.
-void ASTReturn::codegen(Llctx &ctx) {
+Result<void, errors::EhErrorLocated> ASTReturn::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   Value *ret_val;
   auto type = ctx.word_type();
@@ -2868,7 +3083,11 @@ void ASTReturn::codegen(Llctx &ctx) {
   } else {
     // Otherwise, evaluate the expression, find out what it is, and bitcast
     // it.
-    auto eval = m_retval->codegen(ctx);
+    auto try_eval = m_retval->codegen(ctx);
+    if (try_eval.is_err())
+      return StatResult::Err(std::move(try_eval).err());
+
+    auto eval = std::move(try_eval).unwrap();
     ret_val = cast_to_word(eval.val, eval.kind, ctx);
   }
 
@@ -2882,9 +3101,10 @@ void ASTReturn::codegen(Llctx &ctx) {
       BasicBlock::Create(ctx.ctx(), "unreachable_after_return", parent_fn);
   // Insert into an arbitrary "dead" basic block.
   ctx.builder().SetInsertPoint(dead_bb);
+  return StatResult::Ok();
 }
 
-void ASTIf::codegen(Llctx &ctx) {
+Result<void, errors::EhErrorLocated> ASTIf::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   auto type = ctx.word_type();
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
@@ -2894,9 +3114,13 @@ void ASTIf::codegen(Llctx &ctx) {
   auto merge = BasicBlock::Create(ctx.ctx(), "merge", parent_fn);
 
   // Create the "cond"/cmp test.
-  auto cond_eval = m_cond->codegen(ctx);
-  // This is a "check for nonzero" to get i1 (boolean)
+  auto try_cond_eval = m_cond->codegen(ctx);
+  if (try_cond_eval.is_err())
+    return StatResult::Err(std::move(try_cond_eval).err());
 
+  auto cond_eval = std::move(try_cond_eval).unwrap();
+
+  // This is a "check for nonzero" to get i1 (boolean)
   Value *cond = cast_to_word(cond_eval.val, cond_eval.kind, ctx);
 
   // Create the test.
@@ -2909,7 +3133,11 @@ void ASTIf::codegen(Llctx &ctx) {
     ctx.builder().CreateCondBr(cond, then, else_bb);
     // Write the else code.
     ctx.builder().SetInsertPoint(else_bb);
-    m_else->codegen(ctx);
+
+    // Store the result of the codegen and bail out if there's an error.
+    auto else_res = m_else->codegen(ctx);
+    if (else_res.is_err())
+      return else_res;
 
     // Keep the else ptr up to date, in case we're in
     // a different block.
@@ -2927,7 +3155,10 @@ void ASTIf::codegen(Llctx &ctx) {
 
   // Write the "then" code.
   ctx.builder().SetInsertPoint(then);
-  m_then->codegen(ctx);
+
+  auto then_res = m_then->codegen(ctx);
+  if (then_res.is_err())
+    return then_res;
 
   // If there's no early return in the "then" block, branch to the "merge"
   // to continue computation.
@@ -2940,9 +3171,10 @@ void ASTIf::codegen(Llctx &ctx) {
   // Set the builder to point to the "merge" block for the rest of the
   // function.
   ctx.builder().SetInsertPoint(merge);
+  return StatResult::Ok();
 }
 
-void ASTFor::codegen(Llctx &ctx) {
+Result<void, errors::EhErrorLocated> ASTFor::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   auto type = ctx.word_type();
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
@@ -2959,8 +3191,12 @@ void ASTFor::codegen(Llctx &ctx) {
   // (next = increment, break = merge)
   ctx.push_loop_context({incr, merge});
   // Emit the pre-loop expr (if it's there).
-  if (m_start)
-    m_start->codegen(ctx);
+  if (m_start) {
+    auto start_res = m_start->codegen(ctx);
+    if (start_res.is_err()) {
+      return StatResult::Err(std::move(start_res).err());
+    }
+  }
 
   // Unconditionally branch into cond
   ctx.builder().CreateBr(cond);
@@ -2969,7 +3205,11 @@ void ASTFor::codegen(Llctx &ctx) {
   ctx.builder().SetInsertPoint(cond);
   // Emit expr-test into the cond block.
   // Create the "cond"/cmp test.
-  auto cond_eval = m_test->codegen(ctx);
+  auto try_cond_eval = m_test->codegen(ctx);
+  if (try_cond_eval.is_err())
+    return StatResult::Err(std::move(try_cond_eval).err());
+
+  auto cond_eval = std::move(try_cond_eval).unwrap();
   // This is a "check for nonzero" to get i1 (boolean)
   Value *cmp = cast_to_word(cond_eval.val, cond_eval.kind, ctx);
 
@@ -2980,7 +3220,9 @@ void ASTFor::codegen(Llctx &ctx) {
 
   // Emit the body.
   ctx.builder().SetInsertPoint(then);
-  m_body->codegen(ctx);
+  auto body_res = m_body->codegen(ctx);
+  if (body_res.is_err())
+    return body_res;
   // Pop the context after emitting the body.
   ctx.pop_loop_context();
   // Unconditionally branch into the increment step if we don't have a
@@ -2993,8 +3235,11 @@ void ASTFor::codegen(Llctx &ctx) {
 
   // Emit the increment step.
   ctx.builder().SetInsertPoint(incr);
-  if (m_step)
-    m_step->codegen(ctx);
+  if (m_step) {
+    auto step_res = m_step->codegen(ctx);
+    if (step_res.is_err())
+      return StatResult::Err(std::move(step_res).err());
+  }
   // Unconditionally branch back to cond for the next loop iteration.
   // it's not possible for expressions to change the control flow.
   ctx.builder().CreateBr(cond);
@@ -3002,12 +3247,14 @@ void ASTFor::codegen(Llctx &ctx) {
 
   // Set the insertion to merge to continue emitting.
   ctx.builder().SetInsertPoint(merge);
+
+  return StatResult::Ok();
 }
 // -- ASTWhile should basically be like the if-then-else
 //    Except the then ends with a duplicate cond that jumps
 //    back into the "then" body.
 //
-void ASTWhile::codegen(Llctx &ctx) {
+Result<void, errors::EhErrorLocated> ASTWhile::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   auto type = ctx.word_type();
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
@@ -3031,8 +3278,11 @@ void ASTWhile::codegen(Llctx &ctx) {
   // Set the inertion pt for cond block
   ctx.builder().SetInsertPoint(cond);
   // Emit the icmp.
-  auto cond_eval = m_cond->codegen(ctx);
+  auto try_cond_eval = m_cond->codegen(ctx);
+  if (try_cond_eval.is_err())
+    return StatResult::Err(std::move(try_cond_eval).err());
 
+  auto cond_eval = std::move(try_cond_eval).unwrap();
   // This is a "check for nonzero" to get i1 (boolean)
   Value *cmp = cast_to_word(cond_eval.val, cond_eval.kind, ctx);
   // Create the test.
@@ -3043,7 +3293,10 @@ void ASTWhile::codegen(Llctx &ctx) {
   // Move to the "then" block
   ctx.builder().SetInsertPoint(then);
   // Emit the body of the loop.
-  m_body->codegen(ctx);
+  auto body_res = m_body->codegen(ctx);
+  if (body_res.is_err())
+    return body_res;
+
   // Pop the loop context.
   ctx.pop_loop_context();
 
@@ -3055,11 +3308,12 @@ void ASTWhile::codegen(Llctx &ctx) {
   // Set the builder to point to the merge block for the rest of the parent
   // statements.
   ctx.builder().SetInsertPoint(merge);
+  return StatResult::Ok();
 }
 
 // Similar idea as ASTWhile, except unconditional branch back into "then".
 // TODO: test that the ASTRepeat codegen is correct pls.
-void ASTRepeat::codegen(Llctx &ctx) {
+Result<void, errors::EhErrorLocated> ASTRepeat::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
   assert(parent_fn && "ASTRepeat exists outside of a function.");
@@ -3073,7 +3327,10 @@ void ASTRepeat::codegen(Llctx &ctx) {
   ctx.builder().CreateBr(then);
   ctx.builder().SetInsertPoint(then);
   // Emit the loop body.
-  m_body->codegen(ctx);
+  auto body_res = m_body->codegen(ctx);
+  if (body_res.is_err())
+    return body_res;
+
   // Pop the loop context
   ctx.pop_loop_context();
 
@@ -3087,8 +3344,9 @@ void ASTRepeat::codegen(Llctx &ctx) {
   // Set the insertion point to the merge block to continue emitting code.
   // (i.e. the loop must be manually broken/jumped out of/returned from)
   ctx.builder().SetInsertPoint(merge);
+  return StatResult::Ok();
 }
-void ASTLoopControl::codegen(Llctx &ctx) {
+Result<void, errors::EhErrorLocated> ASTLoopControl::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   // --- next/break aren't supposed to be used in loop contexts,
   // --- but it's not necessarily an error, I suppose?
@@ -3111,11 +3369,12 @@ void ASTLoopControl::codegen(Llctx &ctx) {
       BasicBlock::Create(ctx.ctx(), "unreachable_after_loop_ctrl", parent_fn);
 
   ctx.builder().SetInsertPoint(dead_bb);
+  return StatResult::Ok();
 }
 
 // NOTE: break-select semantics  aren't part of this language, so don't push
 // a loop context.
-void ASTWordSelect::codegen(Llctx &ctx) {
+Result<void, errors::EhErrorLocated> ASTWordSelect::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
   assert(parent_fn && "ASTWordSelect exists outside of function.");
@@ -3124,7 +3383,11 @@ void ASTWordSelect::codegen(Llctx &ctx) {
   // after.
   auto merge = BasicBlock::Create(ctx.ctx(), "wselect_merge", parent_fn);
 
-  auto select = m_select->codegen(ctx);
+  auto try_select = m_select->codegen(ctx);
+  if (try_select.is_err())
+    return StatResult::Err(std::move(try_select).err());
+
+  auto select = std::move(try_select).unwrap();
 
   // This is an error and not an invariant.
   // Swap this to return the result.
@@ -3156,7 +3419,10 @@ void ASTWordSelect::codegen(Llctx &ctx) {
   int i = 0;
   for (auto &w_case : m_cases) {
     ctx.update_select_context_current_case(i++);
-    w_case->codegen(ctx);
+    auto w_res = w_case->codegen(ctx);
+    // Bail out if there's a failed w_case.
+    if (w_res.is_err())
+      return w_res;
     // It is -expected- that each set of (possibly fallthrough) cases
     // ends up either in "default" -> branch always to merge.
     // or in the next basic block for creating a comparison branch.
@@ -3175,12 +3441,14 @@ void ASTWordSelect::codegen(Llctx &ctx) {
   if (!ctx.builder().GetInsertBlock()->getTerminator())
     ctx.builder().CreateBr(merge);
   ctx.builder().SetInsertPoint(merge);
+
+  return StatResult::Ok();
 }
 
 // The asserts here are invariants that need to be upheld to
 // prove that the implementation is correct.
 // They're not a possible sad path to follow.
-void ASTWordCase::codegen(Llctx &ctx) {
+Result<void, errors::EhErrorLocated> ASTWordCase::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
   assert(parent_fn && "ASTWordCase exists outside of function.");
@@ -3212,11 +3480,20 @@ void ASTWordCase::codegen(Llctx &ctx) {
     // 1. val = rhs - select
     // 2. val >= lhs.
     auto &w_pair = m_cmps[i];
-    auto lhs = w_pair.first->codegen(ctx);
+    auto try_lhs = w_pair.first->codegen(ctx);
+    if (try_lhs.is_err())
+      return StatResult::Err(std::move(try_lhs).err());
+
+    auto lhs = std::move(try_lhs).unwrap();
     // If lhs/rhs are already word, the operation is idempotent & just
     // returns the same ptr.
     lhs.val = cast_to_word(lhs.val, lhs.kind, ctx);
-    auto rhs = w_pair.second->codegen(ctx);
+    auto try_rhs = w_pair.second->codegen(ctx);
+    if (try_rhs.is_err())
+      return StatResult::Err(std::move(try_rhs).err());
+
+    auto rhs = std::move(try_rhs).unwrap();
+
     rhs.val = cast_to_word(rhs.val, rhs.kind, ctx);
 
     // Create the test value.
@@ -3240,7 +3517,11 @@ void ASTWordCase::codegen(Llctx &ctx) {
 
   // Emit the "then" code.
   ctx.builder().SetInsertPoint(then);
-  m_block->codegen(ctx);
+  auto block_res = m_block->codegen(ctx);
+
+  if (block_res.is_err())
+    return block_res;
+
   then = ctx.builder().GetInsertBlock();
   // Emit an unconditional branch to merge -->
   // see ASTStringCase for full comment explanation.
@@ -3254,11 +3535,12 @@ void ASTWordCase::codegen(Llctx &ctx) {
     auto dead_bb =
         BasicBlock::Create(ctx.ctx(), "unreachable_after_default", parent_fn);
     ctx.builder().SetInsertPoint(dead_bb);
-    return;
+    return StatResult::Ok();
   }
 
   // Otherwise, set the cursor back to the last w_cmp block.
   ctx.builder().SetInsertPoint(w_cmps.back());
+  return StatResult::Ok();
 }
 
 // NOTE: this will have to call into the stdlib or libc.
@@ -3266,14 +3548,19 @@ void ASTWordCase::codegen(Llctx &ctx) {
 //  -- if neither s1 nor s2 are null-terminated, then the function -will-
 //     crash, since it's OOB, but that responsibility falls on the
 //     programmer.
-void ASTStringSelect::codegen(Llctx &ctx) {
+Result<void, errors::EhErrorLocated> ASTStringSelect::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
   auto merge = BasicBlock::Create(ctx.ctx(), "sselect_merge", parent_fn);
 
   assert(parent_fn && "ASTStringSelect exists outside of function.");
 
-  auto select = m_select->codegen(ctx);
+  auto try_select = m_select->codegen(ctx);
+
+  if (try_select.is_err())
+    return StatResult::Err(std::move(try_select).err());
+  auto select = std::move(try_select).unwrap();
+
   // If it's unknown, that's an error that needs to be dealt with.
   // ** Swap this to a result.
   assert(select.kind != ExprKind::Unknown &&
@@ -3320,7 +3607,10 @@ void ASTStringSelect::codegen(Llctx &ctx) {
     // Update the current select context's case no.
     ctx.update_select_context_current_case(i++);
     // Codegen the case.
-    s_case->codegen(ctx);
+    auto s_res = s_case->codegen(ctx);
+    // Bail out if there's a bad case.
+    if (s_res.is_err())
+      return s_res;
     // It is -expected- that each set of (possibly fallthrough) cases
     // ends up either in "default" -> branch always to merge.
     // or in the next basic block for creating a comparison branch.
@@ -3343,10 +3633,11 @@ void ASTStringSelect::codegen(Llctx &ctx) {
   // Set the cursor to the merge block to continue writing code.
   ctx.builder().SetInsertPoint(merge);
   // Et voila.
+  return StatResult::Ok();
 }
 
 // The asserts here are mostly invariants.
-void ASTStringCase::codegen(Llctx &ctx) {
+Result<void, errors::EhErrorLocated> ASTStringCase::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
   assert(parent_fn && "ASTStringCase exists outside of function.");
@@ -3405,7 +3696,12 @@ void ASTStringCase::codegen(Llctx &ctx) {
     // Emit the comparison --> as a function call to ".Equal".
     // Get the value: this should -always- be a String Constant by the
     // grammar.
-    auto cmp = m_cmps[i]->codegen(ctx);
+    auto try_cmp = m_cmps[i]->codegen(ctx);
+    if (try_cmp.is_err())
+      return StatResult::Err(std::move(try_cmp).err());
+
+    auto cmp = std::move(try_cmp).unwrap();
+
     assert(cmp.kind == ExprKind::BytePointer &&
            "Non string case in ASTStringCase.");
 
@@ -3439,7 +3735,10 @@ void ASTStringCase::codegen(Llctx &ctx) {
 
   // Emit the "then" code.
   ctx.builder().SetInsertPoint(then);
-  m_block->codegen(ctx);
+  auto block_res = m_block->codegen(ctx);
+  if (block_res.is_err())
+    return block_res;
+
   then = ctx.builder().GetInsertBlock();
   // Emit an unconditional branch to merge -->
   // case -statements- (not cases) dont have implicit fallthrough.
@@ -3454,14 +3753,15 @@ void ASTStringCase::codegen(Llctx &ctx) {
     auto dead_bb =
         BasicBlock::Create(ctx.ctx(), "unreachable_after_default", parent_fn);
     ctx.builder().SetInsertPoint(dead_bb);
-    return;
+    return StatResult::Ok();
   }
   // Otherwise, we don't have a default.
   // Set the cursor to start inserting at the next case comparison.
   ctx.builder().SetInsertPoint(s_cmps.back());
+  return StatResult::Ok();
 }
 
-void ASTDefaultCase::codegen(Llctx &ctx) {
+Result<void, errors::EhErrorLocated> ASTDefaultCase::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   // Get the select context.
   auto select_ctx = ctx.select_top();
@@ -3479,7 +3779,11 @@ void ASTDefaultCase::codegen(Llctx &ctx) {
   ctx.builder().CreateBr(bb);
   // Set the insertion point to the bb and emit the code.
   ctx.builder().SetInsertPoint(bb);
-  m_block->codegen(ctx);
+  auto block_res = m_block->codegen(ctx);
+
+  if (block_res.is_err())
+    return block_res;
+
   // If there's no terminator after codegen, branch always to merge.
   if (!ctx.builder().GetInsertBlock()->getTerminator())
     ctx.builder().CreateBr(s_ctx.b_merge);
@@ -3488,18 +3792,20 @@ void ASTDefaultCase::codegen(Llctx &ctx) {
   auto dead_bb =
       BasicBlock::Create(ctx.ctx(), "unreachable_after_default", parent_fn);
   ctx.builder().SetInsertPoint(dead_bb);
+  return StatResult::Ok();
 }
 
 // TODO: ASTTwit::codegen
-void ASTTwit::codegen(Llctx &ctx) {
+Result<void, errors::EhErrorLocated> ASTTwit::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   assert(false && "TODO: handle ASTTwit");
+  return StatResult::Ok();
 }
 
 // This needs to just directly call into a void library function
 // (written in C, still TODO).
 // The going implementation is just going to signal disable/enable.
-void ASTInterruptControl::codegen(Llctx &ctx) {
+Result<void, errors::EhErrorLocated> ASTInterruptControl::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   // Get the "void" type
   auto type = Type::getVoidTy(ctx.ctx());
@@ -3516,27 +3822,39 @@ void ASTInterruptControl::codegen(Llctx &ctx) {
   // (for simplicity).
   // THIS MAY CHANGE -- Remember to come back to this later.
   ctx.builder().CreateCall(callee);
+  return StatResult::Ok();
 }
 
 // This is an abstraction over individual statments
 // ** -don't- emit location here, because it doesn't technically exist.
-void ASTStatementList::codegen(Llctx &ctx) {
+Result<void, errors::EhErrorLocated> ASTStatementList::codegen(Llctx &ctx) {
   for (auto &stmt : m_statements) {
-    stmt->codegen(ctx);
+    // If there's an error, bail out of the codegen and propagate up.
+    auto stat_res = stmt->codegen(ctx);
+    if (stat_res.is_err())
+      return stat_res;
   }
+  return StatResult::Ok();
 }
 
 // I'm not sure whether to emit a specific kind of "NOP" here or
 // just skip codegen.
 // The only "NOP"s in this language are empty statements.
 // If that changes, set this to emit something like 0 xor 0
-void ASTNop::codegen(Llctx &ctx) { ctx.debug_emit_location(get_location()); }
+Result<void, errors::EhErrorLocated> ASTNop::codegen(Llctx &ctx) {
+  ctx.debug_emit_location(get_location());
+  return StatResult::Ok();
+}
 
 // -Technically- this should "return" the value, but since it's not being used
 // it can just disappear.
-void ASTExpressionStatement::codegen(Llctx &ctx) {
+Result<void, errors::EhErrorLocated>
+ASTExpressionStatement::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
   // NOTE: if changing statement Fn signatures to just be void (likely)
   // just emit the codegen and don't do anything with the val.
-  m_expr->codegen(ctx);
+  auto expr_res = m_expr->codegen(ctx);
+  if (expr_res.is_err())
+    return StatResult::Err(std::move(expr_res).err());
+  return StatResult::Ok();
 }

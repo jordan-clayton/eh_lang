@@ -2,26 +2,19 @@
 #include "ast_types.hpp"
 // This holds most of the llvm-specific forward declarations.
 #include "debug_info.hpp"
+#include "errors.hpp"
 #include "llvm_codegen_ctx.hpp"
 #include "ops.hpp"
+#include "result.hpp"
 #include <memory>
 #include <string>
 #include <vector>
 
 // TODO: move the relevant yapping somewhere else, otherwise
 // delete and document properly.
-//
-// TODO: add a SourceLocation pair struct as a member
-//       to each AST node.
-//       ** take SourceLoc in as a parameter for the
-//          base class.
-//       ** add methods to expose location data
-//       ** add  method to expose address of SourceLocation
-//       ** (or expose a void "visiting" method in
-//           AST that takes in LlCtx/LlvmDebugCtx to do it.)
-//
-// TODO: add AST nodes for Pointer/Word casting, once
-//       arrays and pointers are separated in the codegen.
+
+// TODO: add [[nodiscard]] to all codegen methods to catch compiler errors
+// for statements that didn't compile properly.
 
 bool generate_main_entry_point(LlvmCodegenCtx &llc_ctx);
 
@@ -64,7 +57,8 @@ public:
   ASTExpr(ASTType ast_type, SourceLocation loc) : AST{ast_type, loc} {};
 
   // LLVMExprCodegen is a tuple-struct holding LLVMValue* and ExprKind
-  virtual LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) = 0;
+  [[nodiscard]] virtual Result<LLVMExprCodegen, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) = 0;
 };
 
 // (Control flow, declarations -- things that can create or lead to an lvalue,
@@ -73,7 +67,9 @@ class ASTStatement : public AST {
 public:
   ASTStatement() = delete;
   ASTStatement(ASTType ast_type, SourceLocation loc) : AST{ast_type, loc} {};
-  virtual void codegen(LlvmCodegenCtx &llc_ctx) = 0;
+  // Currently using void pointer to represent the empty type "()"
+  [[nodiscard]] virtual Result<void, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) = 0;
 };
 
 // GLOBAL:
@@ -97,7 +93,8 @@ public:
       : ASTStatement{ASTType::ASTFnDefn, loc}, m_name{std::move(name)},
         m_args{std::move(args)}, m_block{std::move(block)} {}
 
-  void codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<void, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
   auto name() const & -> const std::string & { return m_name; }
   void print_node(size_t depth) override;
   void print_node(size_t depth, std::ostream &) override;
@@ -127,7 +124,8 @@ public:
 
   auto name() const & -> const std::string & { return m_name; }
 
-  void codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<void, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
   void print_node(size_t depth) override;
   void print_node(size_t depth, std::ostream &) override;
 };
@@ -141,7 +139,8 @@ public:
 
   // This has to lookup in the external and function tables to find the correct
   // value.
-  LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<LLVMExprCodegen, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
   void print_node(size_t depth) override;
   void print_node(size_t depth, std::ostream &) override;
 };
@@ -167,7 +166,8 @@ public:
                           SourceLocation loc)
       : ASTStatement{ASTType::ASTGlobalArray, loc}, m_name{std::move(name)},
         m_size{size}, m_initial_values{std::move(initial_values)} {}
-  void codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<void, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
   auto name() const & -> const std::string & { return m_name; }
   auto size() const & -> const size_t & { return m_size; }
   void add_value(std::unique_ptr<ASTExpr> value) {
@@ -195,7 +195,8 @@ public:
                            SourceLocation loc)
       : ASTStatement{ASTType::ASTGlobalString, loc}, m_name{std::move(name)},
         m_size{size}, m_initial_string{std::move(initial_string)} {}
-  void codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<void, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
   auto name() const & -> const std::string & { return m_name; }
   auto size() const & -> const size_t & { return m_size; }
   void print_node(size_t depth) override;
@@ -238,7 +239,8 @@ public:
       : ASTExpr{ASTType::ASTCast, loc}, m_type{cast}, m_expr{std::move(expr)} {}
   void print_node(size_t depth) override;
   void print_node(size_t depth, std::ostream &) override;
-  LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<LLVMExprCodegen, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
 };
 
 // ---------------EXPRESSIONS-----------------------
@@ -253,7 +255,8 @@ public:
   ASTExprList(std::vector<std::unique_ptr<ASTExpr>> exprs, SourceLocation loc)
       : ASTExpr{ASTType::ASTExprList, loc}, m_exprs{std::move(exprs)} {}
 
-  LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<LLVMExprCodegen, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
   void add_expr(std::unique_ptr<ASTExpr> expr) {
     m_exprs.push_back(std::move(expr));
   }
@@ -276,7 +279,8 @@ public:
 
   explicit ASTVariableExpr(const std::string &&name, SourceLocation loc)
       : ASTExpr{ASTType::ASTVariableExpr, loc}, m_name{std::move(name)} {}
-  LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<LLVMExprCodegen, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
   auto name() const & -> const std::string & { return m_name; }
   void print_node(size_t depth) override;
   void print_node(size_t depth, std::ostream &) override;
@@ -291,7 +295,8 @@ public:
            SourceLocation loc)
       : ASTExpr{ASTType::ASTBinop, loc}, m_op{op}, m_lhs{std::move(lhs)},
         m_rhs{std::move(rhs)} {}
-  LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<LLVMExprCodegen, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
   auto op() const & -> const Binop & { return m_op; }
   void print_node(size_t depth) override;
   void print_node(size_t depth, std::ostream &) override;
@@ -306,7 +311,8 @@ public:
   ASTUnaryop(Unop op, std::unique_ptr<ASTExpr> expr, SourceLocation loc)
       : ASTExpr{ASTType::ASTUnaryop, loc}, m_op{op}, m_expr{std::move(expr)} {}
 
-  LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<LLVMExprCodegen, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
   auto op() const & -> const Unop & { return m_op; }
   void print_node(size_t depth) override;
   void print_node(size_t depth, std::ostream &) override;
@@ -321,8 +327,9 @@ public:
       : ASTExpr{ASTType::ASTWordDeref, loc}, m_lhs{std::move(lhs)},
         m_rhs{std::move(rhs)} {}
 
-  LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
-  LLVMValue *address(LlvmCodegenCtx &llc_ctx);
+  Result<LLVMExprCodegen, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<LLVMValue *, errors::EhErrorLocated> address(LlvmCodegenCtx &llc_ctx);
   void print_node(size_t depth) override;
   void print_node(size_t depth, std::ostream &) override;
 };
@@ -336,8 +343,9 @@ public:
       : ASTExpr{ASTType::ASTStringDeref, loc}, m_lhs{std::move(lhs)},
         m_rhs{std::move(rhs)} {}
 
-  LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
-  LLVMValue *address(LlvmCodegenCtx &llc_ctx);
+  Result<LLVMExprCodegen, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<LLVMValue *, errors::EhErrorLocated> address(LlvmCodegenCtx &llc_ctx);
   void print_node(size_t depth) override;
   void print_node(size_t depth, std::ostream &) override;
 };
@@ -364,7 +372,8 @@ public:
       : ASTExpr{ASTType::ASTPreIncDec, loc}, m_inc_type{inc_type},
         m_variable{std::move(var)} {}
 
-  LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<LLVMExprCodegen, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
   auto inc_type() const & -> const IncrementType & { return m_inc_type; }
   void print_node(size_t depth) override;
   void print_node(size_t depth, std::ostream &) override;
@@ -380,7 +389,8 @@ public:
       : ASTExpr{ASTType::ASTPostIncDec, loc}, m_inc_type{inc_type},
         m_variable{std::move(var)} {}
 
-  LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<LLVMExprCodegen, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
   auto inc_type() const & -> const IncrementType & { return m_inc_type; }
   void print_node(size_t depth) override;
   void print_node(size_t depth, std::ostream &) override;
@@ -407,7 +417,8 @@ public:
       : ASTExpr{ASTType::ASTFnCall, loc}, m_lvalue{std::move(lvalue)},
         m_args{std::move(args)} {}
 
-  LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<LLVMExprCodegen, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
   void add_arg(std::unique_ptr<ASTExpr> arg) {
     m_args.push_back(std::move(arg));
   }
@@ -423,7 +434,8 @@ public:
   ASTNumber(size_t val, SourceLocation loc)
       : ASTExpr{ASTType::ASTNumber, loc}, m_val{val} {}
 
-  LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<LLVMExprCodegen, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
   auto value() const & -> const size_t & { return m_val; }
   auto value() & -> size_t & { return m_val; }
   auto s_value() -> std::ptrdiff_t {
@@ -440,7 +452,8 @@ public:
   ASTByte(uint8_t byte, SourceLocation loc)
       : ASTExpr{ASTType::ASTByte, loc}, m_byte{byte} {}
 
-  LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<LLVMExprCodegen, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
   auto value() const & -> const uint8_t & { return m_byte; }
   void print_node(size_t depth) override;
   void print_node(size_t depth, std::ostream &) override;
@@ -456,7 +469,8 @@ public:
   explicit ASTStringConst(const std::string &&val, SourceLocation loc)
       : ASTExpr{ASTType::ASTStringConst, loc}, m_value{std::move(val)} {}
 
-  LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<LLVMExprCodegen, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
   auto value() const & -> const std::string & { return m_value; }
   void print_node(size_t depth) override;
   void print_node(size_t depth, std::ostream &) override;
@@ -480,7 +494,8 @@ public:
       : ASTExpr{ASTType::ASTTwitOp, loc}, m_constraint{std::move(constraint)},
         m_identifier{std::move(identifier)} {}
 
-  LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<LLVMExprCodegen, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
 
   void print_node(size_t depth) override;
   void print_node(size_t depth, std::ostream &) override;
@@ -496,7 +511,8 @@ public:
       : ASTExpr{ASTType::ASTTernary, loc}, m_test{std::move(test_expr)},
         m_then{std::move(then_expr)}, m_else{std::move(else_expr)} {}
 
-  LLVMExprCodegen codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<LLVMExprCodegen, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
   void print_node(size_t depth) override;
   void print_node(size_t depth, std::ostream &) override;
 };
@@ -517,7 +533,8 @@ public:
   ASTAuto(std::vector<std::unique_ptr<ASTStatement>> names, SourceLocation loc)
       : ASTStatement{ASTType::ASTAuto, loc}, m_names{std::move(names)} {}
 
-  void codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<void, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
 
   void add_autovar(std::unique_ptr<ASTStatement> var) {
     m_names.push_back(std::move(var));
@@ -533,7 +550,8 @@ public:
   ASTExtern(std::vector<std::string> names, SourceLocation loc)
       : ASTStatement{ASTType::ASTExtern, loc}, m_names{std::move(names)} {}
 
-  void codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<void, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
   void print_node(size_t depth) override;
   void print_node(size_t depth, std::ostream &) override;
 };
@@ -549,7 +567,8 @@ public:
   explicit ASTScalarVariable(const std::string &&name, SourceLocation loc)
       : ASTStatement{ASTType::ASTScalarVariable, loc}, m_name{std::move(name)} {
   }
-  void codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<void, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
 
   auto name() const & -> const std::string & { return m_name; }
   void print_node(size_t depth) override;
@@ -575,7 +594,8 @@ public:
       : ASTStatement{ASTType::ASTArrayVariable, loc}, m_name{std::move(name)},
         m_size{size} {}
 
-  void codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<void, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
   auto name() const & -> const std::string & { return m_name; }
   auto size() const & -> const size_t & { return m_size; }
   void print_node(size_t depth) override;
@@ -596,7 +616,8 @@ public:
       : ASTStatement{ASTType::ASTStringVariable, loc}, m_name{std::move(name)},
         m_size{size} {}
 
-  void codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<void, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
   auto name() const & -> const std::string & { return m_name; }
   auto size() const & -> const size_t & { return m_size; }
   void print_node(size_t depth) override;
@@ -612,7 +633,8 @@ public:
       : ASTStatement{ASTType::ASTGoto, loc}, m_label{label} {}
   explicit ASTGoto(const std::string &&label, SourceLocation loc)
       : ASTStatement{ASTType::ASTGoto, loc}, m_label{std::move(label)} {}
-  void codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<void, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
   auto label() const & -> const std::string & { return m_label; }
   void print_node(size_t depth) override;
   void print_node(size_t depth, std::ostream &) override;
@@ -630,7 +652,8 @@ public:
                     std::unique_ptr<ASTStatement> block, SourceLocation loc)
       : ASTStatement{ASTType::ASTLabel, loc}, m_name{std::move(name)},
         m_block{std::move(block)} {}
-  void codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<void, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
   auto name() const & -> const std::string & { return m_name; }
   void print_node(size_t depth) override;
   void print_node(size_t depth, std::ostream &) override;
@@ -648,7 +671,8 @@ public:
   ASTReturn(std::unique_ptr<ASTExpr> retval, SourceLocation loc)
       : ASTStatement{ASTType::ASTReturn, loc}, m_retval{std::move(retval)} {}
 
-  void codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<void, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
   void print_node(size_t depth) override;
   void print_node(size_t depth, std::ostream &) override;
 };
@@ -663,7 +687,8 @@ public:
       : ASTStatement{ASTType::ASTIf, loc}, m_cond{std::move(cond)},
         m_then{std::move(then_block)}, m_else{std::move(else_block)} {}
 
-  void codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<void, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
   void print_node(size_t depth) override;
   void print_node(size_t depth, std::ostream &) override;
 };
@@ -683,7 +708,8 @@ public:
         m_body{std::move(body)}
 
   {}
-  void codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<void, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
   void print_node(size_t depth) override;
   void print_node(size_t depth, std::ostream &) override;
 };
@@ -697,7 +723,8 @@ public:
       : ASTStatement{ASTType::ASTWhile, loc}, m_cond{std::move(cond)},
         m_body{std::move(body)} {};
 
-  void codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<void, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
   void print_node(size_t depth) override;
   void print_node(size_t depth, std::ostream &) override;
 };
@@ -708,7 +735,8 @@ class ASTRepeat : public ASTStatement {
 public:
   ASTRepeat(std::unique_ptr<ASTStatement> body, SourceLocation loc)
       : ASTStatement{ASTType::ASTRepeat, loc}, m_body{std::move(body)} {}
-  void codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<void, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
   void print_node(size_t depth) override;
   void print_node(size_t depth, std::ostream &) override;
 };
@@ -721,7 +749,8 @@ class ASTLoopControl : public ASTStatement {
 public:
   ASTLoopControl(LoopControl control, SourceLocation loc)
       : ASTStatement{ASTType::ASTLoopControl, loc}, m_control{control} {}
-  void codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<void, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
   auto control_type() const & -> const LoopControl & { return m_control; }
   void print_node(size_t depth) override;
   void print_node(size_t depth, std::ostream &) override;
@@ -733,7 +762,8 @@ class ASTDefaultCase : public ASTStatement {
 public:
   ASTDefaultCase(std::unique_ptr<ASTStatement> block, SourceLocation loc)
       : ASTStatement{ASTType::ASTDefaultCase, loc}, m_block{std::move(block)} {}
-  void codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<void, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
 
   auto consume_block() -> std::unique_ptr<ASTStatement> {
     auto block = std::move(m_block);
@@ -787,7 +817,8 @@ public:
                 SourceLocation loc)
       : ASTStatement{ASTType::ASTWordSelect, loc}, m_select{std::move(select)},
         m_cases{std::move(cases)} {}
-  void codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<void, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
   void print_node(size_t depth) override;
   void print_node(size_t depth, std::ostream &) override;
 };
@@ -809,7 +840,8 @@ public:
         m_holds_default{false} {
     m_cmps.emplace_back(std::move(min), std::move(max));
   }
-  void codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<void, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
 
   // This consumes an ASTDefault and takes its statement block
   explicit ASTWordCase(ASTDefaultCase d_case, SourceLocation loc)
@@ -837,9 +869,8 @@ public:
             std::move(min), std::move(max)});
   }
 
-  auto cmps() const & -> const
-      std::vector<std::pair<std::unique_ptr<ASTExpr>, std::unique_ptr<ASTExpr>>>
-          & {
+  auto cmps() const & -> const std::vector<
+      std::pair<std::unique_ptr<ASTExpr>, std::unique_ptr<ASTExpr>>> & {
     return m_cmps;
   }
   auto holds_default() const & -> const bool & { return m_holds_default; }
@@ -875,7 +906,8 @@ public:
                   SourceLocation loc)
       : ASTStatement{ASTType::ASTStringSelect, loc},
         m_select{std::move(select)}, m_cases{std::move(cases)} {}
-  void codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<void, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
   void print_node(size_t depth) override;
   void print_node(size_t depth, std::ostream &) override;
 };
@@ -920,7 +952,8 @@ public:
   auto holds_default() const & -> const bool & { return m_holds_default; }
   auto holds_default() & -> bool & { return m_holds_default; }
 
-  void codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<void, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
   void print_node(size_t depth) override;
   void print_node(size_t depth, std::ostream &) override;
 };
@@ -942,7 +975,8 @@ public:
       : ASTStatement{ASTType::ASTTwit, loc},
         m_asm_template{std::move(asm_template)}, m_out_ops{std::move(out_ops)},
         m_in_ops{std::move(in_ops)}, m_clob_regs{std::move(clob_regs)} {}
-  void codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<void, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
   void print_node(size_t depth) override;
   void print_node(size_t depth, std::ostream &) override;
 };
@@ -955,7 +989,8 @@ class ASTInterruptControl : public ASTStatement {
 public:
   ASTInterruptControl(InterruptDelta delta, SourceLocation loc)
       : ASTStatement{ASTType::ASTInterruptControl, loc}, m_delta{delta} {}
-  void codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<void, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
   auto control_type() const & -> const InterruptDelta & { return m_delta; }
   void print_node(size_t depth) override;
   void print_node(size_t depth, std::ostream &) override;
@@ -974,7 +1009,8 @@ public:
                    SourceLocation loc)
       : ASTStatement{ASTType::ASTStatementList, loc},
         m_statements{std::move(statements)} {}
-  void codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<void, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
 
   void add_statement(std::unique_ptr<ASTStatement> statement) {
     m_statements.push_back(std::move(statement));
@@ -986,7 +1022,8 @@ public:
 class ASTNop : public ASTStatement {
 public:
   ASTNop(SourceLocation loc) : ASTStatement{ASTType::ASTNop, loc} {}
-  void codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<void, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
   void print_node(size_t depth) override;
   void print_node(size_t depth, std::ostream &) override;
 };
@@ -999,7 +1036,8 @@ public:
       : ASTStatement{ASTType::ASTExpressionStatement, loc},
         m_expr{std::move(expr)} {}
 
-  void codegen(LlvmCodegenCtx &llc_ctx) override;
+  Result<void, errors::EhErrorLocated>
+  codegen(LlvmCodegenCtx &llc_ctx) override;
   void print_node(size_t depth) override;
   void print_node(size_t depth, std::ostream &) override;
 };

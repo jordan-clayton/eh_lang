@@ -1,4 +1,5 @@
 #pragma once
+#include <cassert>
 #include <variant>
 
 // We have Rust at home <3
@@ -40,5 +41,38 @@ public:
   // These will not throw and instead return nullptr.
   // These also do not consume the result.
   T *try_unwrap() { return std::get_if<T>(m_result); }
+  E *try_err() { return std::get_if<E>(m_result); }
+};
+
+template <typename E> class Result<void, E> {
+  std::variant<std::monostate, E> m_result;
+  Result(E e) : m_result{std::move(e)} {}
+  Result(std::monostate) : m_result{} {}
+
+public:
+  Result() = delete;
+  // These have to take in the objects and consume them
+  // to avoid accidental copy construction.
+  // ** The Result monad takes ownership of its data anyway, so
+  //    this has implicit move semantics.
+  static Result Ok() { return Result(std::monostate{}); }
+  static Result Err(E e) { return Result(std::move(e)); }
+  bool is_ok() { return m_result.index() == 0; }
+  bool is_err() { return std::holds_alternative<E>(m_result); }
+
+  // These throw exceptions/crash if m_result isn't the correct type.
+  // i.e. check before unwrapping.
+  // Unwrapping consumes the result.
+  void unwrap() & = delete;
+  // This could be handled better, but I'm not keen on exceptions.
+  void unwrap() && { assert(is_ok() && "Unwrapped an error."); }
+  E err() & = delete;
+  E err() && { return std::move(std::get<E>(m_result)); }
+
+  // These will not throw and instead return nullptr.
+  // These also do not consume the result.
+  //
+  // This kinda breaks the interface a little bit.
+  void *try_unwrap() { return nullptr; }
   E *try_err() { return std::get_if<E>(m_result); }
 };
