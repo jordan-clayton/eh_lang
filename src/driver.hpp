@@ -130,6 +130,11 @@ class LlvmIrDriver {
   // so the driver ends up being consumed as a result.
   Result<LlvmIr, errors::EhCompilationError> generate_main();
 
+  // This is also only called internally as part of generate_ir,
+  // so the driver ends up being consumed as a result.
+  Result<LlvmIr, errors::EhCompilationError>
+  compose_error(errors::EhErrorLocated err);
+
 public:
   LlvmIrDriver() = delete;
   LlvmIrDriver(fs::path mod_name, std::unique_ptr<ASTStatement> ast,

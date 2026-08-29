@@ -64,8 +64,8 @@ public:
       : m_tag{ErrorTag::Llvm}, m_error{std::move(e)}, m_message{} {}
 
   EhError(llvm::Error e, std::string msg)
-      : m_tag{ErrorTag::Llvm}, m_error{std::move(e)}, m_message{
-                                                          std::move(msg)} {}
+      : m_tag{ErrorTag::Llvm}, m_error{std::move(e)},
+        m_message{std::move(msg)} {}
 
   EhError(std::error_code e)
       : m_tag{ErrorTag::System}, m_error{e}, m_message{} {}
@@ -152,13 +152,13 @@ public:
         m_err{std::move(err).error()} {}
 
   EhCompilationError(EhError err, std::string file_name)
-      : m_file{std::move(file_name)}, m_line{0}, m_col{0}, m_err{std::move(
-                                                               err)} {}
+      : m_file{std::move(file_name)}, m_line{0}, m_col{0},
+        m_err{std::move(err)} {}
 
   EhCompilationError(EhError err, size_t line, size_t col,
                      std::string file_name)
-      : m_file{std::move(file_name)}, m_line{line}, m_col{col}, m_err{std::move(
-                                                                    err)} {}
+      : m_file{std::move(file_name)}, m_line{line}, m_col{col},
+        m_err{std::move(err)} {}
 
   static EhCompilationError from_located(EhErrorLocated err,
                                          std::string file_name) {

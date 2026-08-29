@@ -184,14 +184,19 @@ Result<LlvmIr, EhCompilationError> LlvmIrDriver::generate_main() {
   return Result<LlvmIr, EhCompilationError>::Ok(std::move(ir));
 }
 
+Result<LlvmIr, errors::EhCompilationError>
+LlvmIrDriver::compose_error(errors::EhErrorLocated err) {
+  auto path = std::move(m_llvm_ctx).extract_path();
+  auto full_err =
+      EhCompilationError::from_located(std::move(err), path.filename());
+  return Result<LlvmIr, errors::EhCompilationError>::Err(std::move(full_err));
+}
+
 Result<LlvmIr, EhCompilationError> LlvmIrDriver::generate_ir() && {
-  m_ast->codegen(m_llvm_ctx);
-  // TODO: check for an error from the codegen (once AST is refactored to return
-  // results).
-  //
-  // Propagate the error (pack with the file path in the context).
-  // ** call std::move(m_llvm_ctx).extract_path() to get the path and compose a
-  // full error
+  auto res = m_ast->codegen(m_llvm_ctx);
+  if (res.is_err()) {
+    return compose_error(std::move(res).err());
+  }
 
   // verifyModule returns -true- on a malformed module.
   // ** this also needs to do something if it's malformed.
@@ -213,11 +218,15 @@ Result<LlvmIr, EhCompilationError> LlvmIrDriver::generate_ir() && {
     m_llvm_ctx.finalize_debug();
   }
 
+  // I don't think it's possible to create malformed IR if the error
+  // implementation and grammar have been implemented properly.
+
   if (malformed) {
-    // Iirc, the malformed error actually gets emitted when calling verifyModule
-    // so it might suffice to just generate a basic "Malformed code"
-    // CompilerError.
-    assert(false && "TODO: handle malformed IR error propagation");
+    // I think this should technically be invariant/caught earlier, but
+    // until that's verified, treat it like a possible error.
+    auto err = EhErrorLocated(
+        EhError(CompilerError::Unspecified, "Malformed IR."), 0, 0);
+    return compose_error(std::move(err));
   }
 
   // SUCCESS, we've got properly generated code without a main function
@@ -314,6 +323,9 @@ Result<LlvmIr, EhCompilationError> LlvmOptimizerDriver::optimize() && {
   // -- clean this up later after looking into error codes/handling proper.
   auto malformed = verifyModule(m_ir.mod(), &errs());
 
+  // TODO: this -should- also most likely be an invariant.
+  // but supposing it is the case that optimizing can somehow create malformed
+  // IR, this should thus return an error.
   if (malformed) {
     assert(false &&
            "TODO: create an error for malformed ir created by the optimizer");
