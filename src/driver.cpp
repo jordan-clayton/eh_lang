@@ -84,7 +84,6 @@ Result<ParseOutput, EhCompilationError> ParserDriver::parse() && {
 
   // Also, assert that the AST was set properly and that the invariant is upheld
   // A program root has to be ASTStatementlist.
-
   assert(m_ast && "AST not set during parsing.");
   assert(m_ast->type() == ASTType::ASTStatementList &&
          "Program type invariant broken, fix the grammar.");

@@ -99,7 +99,8 @@ void ASTGlobalString::print_node(size_t depth, std::ostream &out) {
   out << "size: " << m_size << '\n';
   print_branch_chars(depth, out);
   out << "init_string: " << '\n';
-  m_initial_string->print_node(depth + 1, out);
+  print_branch_chars(depth + 1, out);
+  out << m_initial_string << '\n';
 }
 
 void ASTGlobalString::print_node(size_t depth) { print_node(depth, std::cout); }

@@ -5,7 +5,7 @@ STDLIB=stdlib
 TMP=$(STDLIB)/tmp
 EXAMPLES=examples
 # NOTE: remove -Wfatalerrors once compilation errors are stamped out
-CFLAGS=-Wall -Wextra -Wfatal-errors -Wpedantic
+CFLAGS=-Wall -Wextra -Wfatal-errors -Wpedantic -Wpessimizing-move -Wredundant-move -Wno-unknown-warning-option
 # Remember to remove -g when finished debugging
 CFLAGS+=-g
 # TODO: remove -g and -fsanitize upon release

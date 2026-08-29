@@ -89,7 +89,7 @@
 
  /* ALL nonterminals that inherit from ASTExpr should be placed here
    */
-%nterm <std::unique_ptr<ASTExpr>> external_size value numeric string_constant initial_value initial_string list_element auto_size twit_op clob_reg asm_template  loop_ind constant named_case numeric_case signed_numeric 
+%nterm <std::unique_ptr<ASTExpr>> value numeric string_constant initial_value list_element auto_size twit_op clob_reg asm_template  loop_ind constant named_case numeric_case signed_numeric 
 
 
 /*All nonterminals that evaluate to a vector of ASTExprs should be placed here*/
@@ -105,8 +105,9 @@
     (And an ASTIdentifier node is redundant), this
     lets the higher-order production dictate the semantics of the identifier.
     */
-%nterm <std::string> identifier
+%nterm <std::string> identifier initial_string
 %nterm <std::vector<std::string>> param_list formal_param_list extern_list
+%nterm <size_t> external_size
 
  /* TODO: Add additional data as required:
     - Use the ASTClass constructor signatures to guide what specific data should
@@ -267,39 +268,15 @@ external : identifier initial_value SEMI {
            $$ = std::make_unique<ASTGlobalNumber>(std::move(node));
          }
          | identifier LCURLY external_size RCURLY initial_string SEMI {
-           /* This is a unique ptr to ASTNumber, which can be null.
-           Per the specification, a null in this case is treated as 0*/ 
-           std::unique_ptr<ASTExpr> size_node = std::move($3);
-           size_t init_size;
-           if (size_node) {
-             assert(size_node -> type() == ASTType::ASTNumber && "initial_value not ASTNumber as expected.");
-             ASTNumber& num = *static_cast<ASTNumber*>(size_node.get());
-             init_size = num.value();
-           } else {
-             init_size = 0;
-           }
            /* It doesn't matter whether the initial size is null or not,
               nor if the string is null.
               The maximum of the two is the size of the global string.
             */
-           auto node = ASTGlobalString(std::move($1), init_size, std::move($5), {loc.begin.line, loc.begin.column});
+           auto node = ASTGlobalString(std::move($1), $3, std::move($5), {loc.begin.line, loc.begin.column});
            $$ = std::make_unique<ASTGlobalString>(std::move(node));
          }
          | identifier LLARRY external_size RLARRY initial_list SEMI {
-            /* This is a unique ptr to ASTNumber, which can be null */ 
-           std::unique_ptr<ASTExpr> size_node = std::move($3);
-           size_t init_size;
-           if (size_node) {
-             assert(size_node -> type() == ASTType::ASTNumber && "initial_value not ASTNumber as expected.");
-             ASTNumber& num = *static_cast<ASTNumber*>(size_node.get());
-             init_size = num.value();
-           } else {
-             init_size = 0;
-           }
-           /* It doesn't matter whether the initial size is null or not,
-              nor if the list is null.
-            */
-           auto node = ASTGlobalArray(std::move($1), init_size, std::move($5), {loc.begin.line, loc.begin.column});
+           auto node = ASTGlobalArray(std::move($1), $3, std::move($5), {loc.begin.line, loc.begin.column});
            $$ = std::make_unique<ASTGlobalArray>(std::move(node));
          }
          ;
@@ -308,10 +285,10 @@ external_size : {/* Null -> in global-scope, null is to be treated as 0.
                     A 0-size array/string will just take the maximum of either 1 or
                     vector size.
                  */
-                  $$ = std::make_unique<ASTNumber>(ASTNumber(0, {loc.begin.line, loc.begin.column}));
+                  $$ = 0;
               }
-              | numeric { /* This resolves to ASTNumber */
-                $$ = std::move($1);
+              | NUMBER {
+                $$ = $1;
               }
               ;
 
@@ -328,10 +305,10 @@ initial_value : { /* Null -> this resoves to ASTNumber with value 0 */
               }
               ;
 
-initial_string : {/* NULL -- equivalent to the empty string, both will be treated the same. */
-                  $$ = nullptr;
+initial_string : {/* NULL -- the empty string */
+                  $$ = std::string{};
                }
-               | string_constant { $$ = std::move($1);}
+               | STRING_CONST { $$ = std::move($1);}
                ;
 
 initial_list : { /* NULL -> this will propagate the bison-constructed empty vector. */}

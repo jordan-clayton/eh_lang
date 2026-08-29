@@ -242,12 +242,10 @@ class LlvmCodegenCtx {
   std::unordered_map<std::string, LLVMValue *> m_fn_args{};
 
   // LOCAL:
-  // ** Storing Alloca* is getting really annoying for
-  //    implementation tricks
-  // ** For now it's probably still fine, but Value* would be a lot
-  //    more flexible.
-  //    Narg/Arg are the current pain point, but they can go in fn_args
-  std::unordered_map<std::string, LLVMAllocaInst *> m_named_auto{};
+  // ** NOTE: adding autovars expects AllocaInst* when -adding- to the table.
+  // However: to support doing silly (but legal) things like incrementing an
+  // auto array or string, this is swapped to LLVMValue*
+  std::unordered_map<std::string, LLVMValue *> m_named_auto{};
   std::unordered_map<std::string, ExprKind> m_auto_kind{};
 
   // EXTERN VISIBILITY:
@@ -397,6 +395,15 @@ public:
                 const std::string &fallback_name, LLVMAllocaInst *var,
                 ExprKind kind, size_t line, size_t col);
 
+  // It's legal, (but not advised) to increment/decrement stack pointer
+  // variables. This function just updates the local autovars' value.
+  void clobber_stack_pointer(const std::string &mangled, LLVMValue *new_addr) {
+    assert(m_named_auto[mangled] &&
+           "Clobbering identifier that doesn't exist in symbol table.");
+
+    m_named_auto[mangled] = new_addr;
+  }
+
   // "type" information for externs is known, except for
   // when linking with functions/libc.
   // ** NOTE: functions and externs could also check
@@ -482,7 +489,7 @@ public:
     }
   }
 
-  LLVMAllocaInst *get_auto(const std::string &name) {
+  LLVMValue *get_auto(const std::string &name) {
     auto it = m_named_auto.find(name);
     if (it != m_named_auto.end()) {
       return it->second;

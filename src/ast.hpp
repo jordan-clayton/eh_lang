@@ -182,17 +182,16 @@ class ASTGlobalString : public ASTStatement {
   size_t m_size;
   // NOTE: this -has- to be a string-constant.
   // Otherwise, there is an error.
-  std::unique_ptr<ASTExpr> m_initial_string;
+  std::string m_initial_string;
 
 public:
   ASTGlobalString(const std::string &name, size_t size,
-                  std::unique_ptr<ASTExpr> initial_string, SourceLocation loc)
+                  const std::string &initial_string, SourceLocation loc)
       : ASTStatement{ASTType::ASTGlobalString, loc}, m_name{name}, m_size{size},
         m_initial_string{std::move(initial_string)} {}
 
   explicit ASTGlobalString(const std::string &&name, size_t size,
-                           std::unique_ptr<ASTExpr> initial_string,
-                           SourceLocation loc)
+                           std::string &&initial_string, SourceLocation loc)
       : ASTStatement{ASTType::ASTGlobalString, loc}, m_name{std::move(name)},
         m_size{size}, m_initial_string{std::move(initial_string)} {}
   Result<void, errors::EhErrorLocated>

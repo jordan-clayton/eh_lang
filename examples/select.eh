@@ -7,6 +7,8 @@ string_matcher(test){
     case "nop" :
     default: 
       return (-1);
+    default: \ This isn't an error, but it will be dead code.
+      return (-2);
   }
 }
 
