@@ -665,8 +665,11 @@ void ASTTwit::print_node(size_t depth, std::ostream &out) {
 
   print_branch_chars(depth, out);
   out << "template: " << '\n';
-  print_branch_chars(depth + 1, out);
-  out << m_asm_template << '\n';
+  // This is to make it easier to write multi-line inline asm.
+  for (size_t i = 0; i < m_asm_template.size(); ++i) {
+    print_branch_chars(depth + 1, out);
+    out << m_asm_template[i] << '\n';
+  }
 
   print_branch_chars(depth, out);
   out << "out_ops: " << '\n';

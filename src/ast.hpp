@@ -956,7 +956,7 @@ public:
 };
 
 class ASTTwit : public ASTStatement {
-  std::string m_asm_template;
+  std::vector<std::string> m_asm_template;
   // Similarly, m_out_ops and m_in_ops have to be holding type ASTTwitOps,
   // m_clob_regs has to be holding type string-literal (constant).
   std::vector<std::unique_ptr<ASTTwitOp>> m_out_ops, m_in_ops;
@@ -964,7 +964,7 @@ class ASTTwit : public ASTStatement {
   std::vector<std::string> m_goto_labels;
 
 public:
-  ASTTwit(std::string asm_template,
+  ASTTwit(std::vector<std::string> asm_template,
           std::vector<std::unique_ptr<ASTTwitOp>> out_ops,
           std::vector<std::unique_ptr<ASTTwitOp>> in_ops,
           std::vector<std::string> clob_regs,

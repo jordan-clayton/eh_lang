@@ -71,8 +71,8 @@
 %nterm <std::vector<std::unique_ptr<ASTExpr>>> fn_args initial_list list arg_list 
 %nterm <std::vector<std::unique_ptr<ASTStatement>>> auto_defns_list string_case_list word_case_list
 %nterm <std::pair<std::unique_ptr<ASTExpr>, std::unique_ptr<ASTExpr>>> w_label word_comp non_relational
-%nterm <std::string> identifier initial_string asm_template clob_reg g_label
-%nterm <std::vector<std::string>> param_list formal_param_list extern_list clobbered_registers clob_regs goto_labels g_labels
+%nterm <std::string> identifier initial_string clob_reg g_label
+%nterm <std::vector<std::string>> param_list formal_param_list extern_list clobbered_registers clob_regs goto_labels g_labels asm_template
 %nterm <size_t> external_size
 %nterm <Unop> unary_op
 %nterm <Binop> relational_op
@@ -588,8 +588,16 @@ twit_defn : asm_template COLON output_operands COLON input_operands COLON clobbe
             $$ = std::make_unique<ASTTwit>(std::move(twit));
           }
           ;
-
+  
+  /* To make it easier to write multi-line asm, 
+     asm template strings will implicitly concatenate like C
+     - This behavior does not extend to other uses of string constants.
+  */
 asm_template : STRING_CONST { 
+               $$.push_back(std::move($1));
+             }
+             | asm_template STRING_CONST {
+               $1.push_back(std::move($2));
                $$ = std::move($1);
              }
              ;

@@ -4045,6 +4045,12 @@ Result<void, errors::EhErrorLocated> ASTTwit::codegen(Llctx &ctx) {
     return StatResult::Err(std::move(err));
   }
 
+  // Otherwise, build up the asm template by implicitly concatenating strings.
+  std::string asm_tmp{};
+  asm_tmp.reserve(11 * m_asm_template.size());
+  for (auto &str : m_asm_template)
+    asm_tmp += str;
+
   // -If- there are goto labels, there must not be output labels
   // - No goto labels -> CallInst
   // - Goto labels -> CallBrInst
@@ -4076,7 +4082,7 @@ Result<void, errors::EhErrorLocated> ASTTwit::codegen(Llctx &ctx) {
   // % -> $ (input/output operands)
 
   std::string asm_string;
-  asm_string.reserve(m_asm_template.size());
+  asm_string.reserve(asm_tmp.size());
 
   // Boilerplate: handy info
   auto num_outputs = m_out_ops.size();
@@ -4091,13 +4097,14 @@ Result<void, errors::EhErrorLocated> ASTTwit::codegen(Llctx &ctx) {
   //   (start offset num_inputs + num_clob_regs)
   // --llvm label operands look like: ${i:l} (where i is the ith parameter).
   // --gcc label operands look like: %l[label_name]
-  for (size_t i = 0; i < m_asm_template.size(); ++i) {
-    auto ch = m_asm_template[i];
+  // ** i.e. this will eventually require more sophisticated parsing.
+  for (size_t i = 0; i < asm_tmp.size(); ++i) {
+    auto ch = asm_tmp[i];
     switch (ch) {
     case '%': {
       // Check the next character.
       // if it's %%, push % (is a register).
-      if (i + 1 < m_asm_template.size() && m_asm_template[i + 1] == '%') {
+      if (i + 1 < asm_tmp.size() && asm_tmp[i + 1] == '%') {
         // Increment i, push '%'
         ++i;
         asm_string.push_back('%');

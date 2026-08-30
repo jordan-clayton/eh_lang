@@ -11,6 +11,7 @@ hello
 matrix
 select
 fib
+asm
 casting
 *_debug
 test_*

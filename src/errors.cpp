@@ -85,13 +85,13 @@ void EhError::dump_error(raw_ostream &ll_out) {
   }
   case ErrorTag::Compiler: {
     auto ec = std::get<CompilerError>(std::move(m_error));
-    ll_out << compiler_error_reason(ec);
+    ll_out << compiler_error_reason(ec) << ".";
     break;
   }
   }
   auto message = std::move(m_message);
   if (!message.empty()) {
-    ll_out << "Message: " << message << '\n';
+    ll_out << " Message: " << message << '\n';
   } else {
     ll_out << '\n';
   }

@@ -183,15 +183,16 @@ ALPHA_CHARACTER ([\._]|{LETTER})
 ","                 {return TOKEN(COMMA);}
 
 
-\"[^\"]*\"  { 
+\"[^\"\r\n]*\"  { 
   /*This is a string literal.
   - Legal escape characters prefixed with *ch get replaced with \ch
   - Backslashes get escaped.
+  - Strings are only single-line
   
-  NOTE: yytext -keeps- quotation marks as literals.
-  replace_escape_chars will drop the last quotation mark for free,
-  but it will not prune the first one, so the substr has to be from
-  yytext[1]
+    NOTE: yytext -keeps- quotation marks as literals.
+    replace_escape_chars will drop the last quotation mark for free,
+    but it will not prune the first one, so the substr has to be from
+    yytext[1]
   */
   
   std::string string_const = replace_escape_chars(&yytext[1]);
