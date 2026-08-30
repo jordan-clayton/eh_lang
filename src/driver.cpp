@@ -2,7 +2,6 @@
 #include "lexer.h"
 #include "location.hh"
 #include "parser.hpp"
-#include <cmath>
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wpedantic"
@@ -22,7 +21,6 @@
 // Using this for bad files
 // Not sure how much additional fs information is needed to be useful when
 // dumping the ast.
-#include <cerrno>
 #include <fstream>
 
 // This is highly unlikely to remain.
@@ -156,6 +154,26 @@ void ParserDriver::set_parse_error(size_t line, size_t col,
 void ParserDriver::set_parse_error(size_t line, size_t col) {
   auto eh_error = EhError(CompilerError::Syntax);
   m_error = EhErrorLocated(std::move(eh_error), line, col);
+}
+
+void ParserDriver::set_semantic_error(size_t line, size_t col,
+                                      errors::CompilerError type) {
+  auto eh_error = EhError(std::move(type));
+  m_error = EhErrorLocated(std::move(eh_error), line, col);
+}
+
+void ParserDriver::set_semantic_error(size_t line, size_t col,
+                                      errors::CompilerError type,
+                                      std::string message) {
+  auto eh_error = EhError(std::move(type), std::move(message));
+  m_error = EhErrorLocated(std::move(eh_error), line, col);
+}
+
+// There's too much information leaking to parser.y,
+// so prefer using this delegate method.
+void ParserDriver::emit_parse_warning(size_t line, size_t col,
+                                      const std::string &message) const {
+  emit_warning(m_file_path.filename().string(), line, col, message);
 }
 
 Result<LlvmIr, EhCompilationError> LlvmIrDriver::generate_main() {

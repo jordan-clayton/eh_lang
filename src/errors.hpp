@@ -41,6 +41,7 @@ enum class CompilerError {
   MissingIdentifier,
   IllegalAssignment,
   IllegalLvalue,
+  InvalidAsm,
   Unspecified
 };
 

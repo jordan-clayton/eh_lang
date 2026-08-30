@@ -23,6 +23,8 @@ static const char *compiler_error_reason(CompilerError err) {
     return "Illegal Assignment Expression";
   case CompilerError::IllegalLvalue:
     return "Invalid Lvalue Reference";
+  case CompilerError::InvalidAsm:
+    return "Invalid Inline Assembly";
   case CompilerError::Unspecified:
     return "Unspecified:";
     // Hopefully this gets scrubbed out,

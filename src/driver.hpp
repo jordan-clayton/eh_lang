@@ -96,6 +96,12 @@ public:
       : m_file_path{std::move(file_path)}, m_trace_scanning{trace_scanning},
         m_trace_parsing{trace_parsing}, m_location{} {}
 
+  // This is assumed to be called rarely -- for warning emission during parsing.
+  // TODO: remove this and keep the file-path encapsulated
+  // -> the parser-code gets too gnarly.
+  auto file_name() const -> const std::string {
+    return m_file_path.filename().string();
+  }
   void accept_ast_root(std::unique_ptr<ASTStatementList> root) {
     m_ast = std::move(root);
   }
@@ -104,7 +110,16 @@ public:
   // bury this in the implementation file and instead take in
   // the line, column, and message
   void set_parse_error(size_t line, size_t col);
+  // The message for this gets consumed and passed -into- the error object to
+  // own.
   void set_parse_error(size_t line, size_t col, std::string message);
+  void set_semantic_error(size_t line, size_t col, errors::CompilerError type);
+  void set_semantic_error(size_t line, size_t col, errors::CompilerError type,
+                          std::string message);
+
+  // Warnings just borrow messages.
+  void emit_parse_warning(size_t line, size_t col,
+                          const std::string &message) const;
 
   void add_module(std::unique_ptr<ASTStatement> mod) {
     if (!m_ast) {

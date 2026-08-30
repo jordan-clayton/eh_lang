@@ -23,9 +23,9 @@ no_casting(){
   b = a;  \ ^^ Same thing
 
   if (*b != c[1]) { \ Technically b gets coerced into a pointer here by the dereference operator anyway.
-    \ b is expected to segfault until pointer tracking is implemented.
+    \ b -may- segfault until pointer tracking is implemented.
     printf("Invalid addresses.*n");
-    printf("b: %X, *b: %X, c[1]: %X, &c[1]: %X, &c[0]*n",b, *b, c[1], &c[1], &c);
+    printf("b: %X, *b: %X, c[1]: %X, &c[1]: %X, &c[0]: %X*n", b, *b, c[1], &c[1], &c);
   } else {
     printf("First test holds -- if pointer tracking isn't implemented, this is strange.*n");
   }

@@ -7,6 +7,7 @@
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #pragma GCC diagnostic ignored "-Wshadow"
 #include <llvm/IR/Constants.h>
+#include <llvm/IR/InlineAsm.h>
 #include <llvm/IR/Value.h>
 #include <llvm/IR/Verifier.h>
 #pragma GCC diagnostic pop
@@ -2215,6 +2216,9 @@ Result<Value *, errors::EhErrorLocated> ASTWordDeref::address(Llctx &ctx) {
   // Get the dereferencing type for the GEP and the load.
   auto type = ctx.word_type();
 
+  // This is invariant by the grammar.
+  assert(m_rhs && "No offset in ASTWordDeref.");
+
   // Evaluate both halves
   auto try_rhs = m_rhs->codegen(ctx);
   if (try_rhs.is_err())
@@ -2923,22 +2927,6 @@ ASTStringConst::codegen(Llctx &ctx) {
   ret.val = anon_arr;
   ret.kind = ExprKind::BytePointer;
   return ExprResult::Ok(ret);
-}
-
-// ** Expect this to actually never "codegen", and instead be removed.
-//    -->ASTTwit is more than likely going to have to just
-//       downcast and handle this manually.
-//    -->It might actually be better to introduce clearer nodes
-//       in the AST and use concrete types.
-//    --> for now it's probably fine.
-// ** Reason about this after looking a little closer at llvm & inline asm.
-// ** Most likely, the tree node should be refactored to instead hold
-//    concrete strings for most of everything.
-// ** (i.e. remove ASTTwitOp and handle everything in ASTTwit.)
-// TODO: ASTTwitOp::codegen
-Result<LLVMExprCodegen, errors::EhErrorLocated> ASTTwitOp::codegen(Llctx &ctx) {
-  ctx.debug_emit_location(get_location());
-  assert(false && "TODO: Finish ASTTwitOp");
 }
 
 Result<LLVMExprCodegen, errors::EhErrorLocated>
@@ -4012,11 +4000,337 @@ Result<void, errors::EhErrorLocated> ASTDefaultCase::codegen(Llctx &ctx) {
   return StatResult::Ok();
 }
 
-// TODO: ASTTwit::codegen
-// - Use AT&T syntax as the default.
+// - AT&T syntax is the default.
+// - At some point this should hopefully support
+//   additional syntaxes.
+//   ** As for how that may happen: TBD.
+//
+// This is going to be nowhere near as sophisticated as Clang/GCC
+// I have yet to learn x86 assembly and this language really
+// doesn't really have the same philosophies about semantic analysis.
+//
+// It is up to the programmer to write this correctly if they plan on using it.
+// The syntax for this (GNU) can be found here:
+// https://wiki.osdev.org/Inline_Assembly
+// NOTE: remember to document this --> labels are just appended to the end
+// instead of separate asm goto vs asm.
+// ** If labels are provided as well as output operands, this is an error (can't
+// do both) and will be returned as such.
+//
+// NOTE: for the interim, no work has been done to ensure that labels/jumping
+// have been implemented properly just yet. Don't use them yet or there will be
+// chaos.
+//
+//
+// REF:
+// - Inline asm in llvm: https://nondot.org/sabre/LLVMNotes/InlineAsm.txt
+// - https://llvm.org/docs/LangRef.html#inline-assembler-expressions
+//  - For now, template argument modifiers are not going to be supported.
+//  - Neither are named (labelled) operands:
+//    - For now, use the enumerated outputs.
+//    - These will happen after, and will most likely adopt gcc syntax.
+//
+// - Multiple Return Values (initial implementation notes):
+//   https://nondot.org/sabre/LLVMNotes/MultipleReturnValues.txt
+//   ** (iirc, this should be implemented as a "struct")
+//
 Result<void, errors::EhErrorLocated> ASTTwit::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
-  assert(false && "TODO: handle ASTTwit");
+
+  // If the asm template is empty, return an error: this can't compile.
+  if (m_asm_template.empty()) {
+    auto err = make_error(line(), col(), errors::CompilerError::InvalidAsm,
+                          "Empty assembly temlate string.");
+
+    return StatResult::Err(std::move(err));
+  }
+
+  // -If- there are goto labels, there must not be output labels
+  // - No goto labels -> CallInst
+  // - Goto labels -> CallBrInst
+  // First: check the output registers vs goto labels.
+  // We can't both jump and output at the same time.
+  auto outputs = !m_out_ops.empty();
+  auto jumps = !m_goto_labels.empty();
+
+  // This is an error state.
+  if (outputs && jumps) {
+    auto err =
+        make_error(line(), col(), errors::CompilerError::InvalidAsm,
+                   "Cannot branch and output in the same assembly block.");
+    return StatResult::Err(std::move(err));
+  }
+
+  // AsmString -> m_template
+  // Constraints -> concatenate all the output/input strings together, comma
+  //                separated?
+  //             -> If there's an invalid identifier/missing goto label block,
+  //                return error.
+  // hasSideEffects -> true
+  // ... -> the remaining arguments can be left as the default
+  //        (alignStack, asmDialect, canThrow).
+
+  // First, transform the asm template into one for LLVM:
+  // %% -> % (registers)
+  // $ -> $$ (immediate constants)
+  // % -> $ (input/output operands)
+
+  std::string asm_string;
+  asm_string.reserve(m_asm_template.size());
+
+  // Boilerplate: handy info
+  auto num_outputs = m_out_ops.size();
+  auto num_inputs = m_in_ops.size();
+  auto word_type = ctx.word_type();
+
+  // Iterate over the characters.
+  // NOTE: this might need to be more clever:
+  // -> I'm not quite sure how to handle labels for goto
+  // TODO: come back to this: llvm does its labels differently.
+  // --cheap and dirty would be to use an accumulator, but it would be fragile.
+  //   (start offset num_inputs + num_clob_regs)
+  // --llvm label operands look like: ${i:l} (where i is the ith parameter).
+  // --gcc label operands look like: %l[label_name]
+  for (size_t i = 0; i < m_asm_template.size(); ++i) {
+    auto ch = m_asm_template[i];
+    switch (ch) {
+    case '%': {
+      // Check the next character.
+      // if it's %%, push % (is a register).
+      if (i + 1 < m_asm_template.size() && m_asm_template[i + 1] == '%') {
+        // Increment i, push '%'
+        ++i;
+        asm_string.push_back('%');
+        // Otherwise, it's %0, %1,... (parameter).
+        // -when- labels for operands aare implemented, this will need to
+        // be more sophisticated.
+      } else {
+        asm_string.push_back('$');
+      }
+      break;
+    }
+    case '$': {
+      asm_string.push_back('$');
+      asm_string.push_back('$');
+      break;
+    }
+    default: {
+      asm_string.push_back(ch);
+      break;
+    }
+    }
+  }
+
+  // Create the function return type:
+  Type *return_type;
+  if (num_outputs == 0) {
+    // Void
+    return_type = ctx.builder().getVoidTy();
+  } else if (num_outputs == 1) {
+    // Word
+    return_type = word_type;
+  } else {
+    // Struct members: all are words.
+    std::vector<Type *> members(num_outputs, word_type);
+    return_type = StructType::get(ctx.ctx(), members);
+  }
+
+  // Create the function call type
+  // The parameters are the input registers.
+  // -> all parameters are "word"
+  std::vector<Type *> inputs(num_inputs, word_type);
+  auto f_type = FunctionType::get(return_type, inputs, false);
+
+  // Start building the constraints string, the output vector (for struct
+  // unpacking), etc.
+  std::string constraints;
+  // Again, not 100 % sure how to deal with labels here.
+  // This pre-allocation is to just reduce allocations -> register names have
+  // different sizes.
+  // - this is * 2 because they have to be comma separated.
+  // -> the final constraint string will have the comma chopped off,
+  //    since it's unknown (without parsing), how many constraints there are.
+  constraints.reserve((num_outputs * 2 + num_inputs + m_clob_regs.size() * 3) *
+                      2);
+
+  // These store -addresses-
+  std::vector<Value *> results;
+  results.reserve(num_outputs);
+
+  for (auto &op : m_out_ops) {
+    // Try and get the address of the output values.
+    // If this fails, bail out.
+    auto &identifier = op->identifier();
+    auto name = identifier.name();
+    // Use this for lookup.
+    auto id{name};
+    eh_mangle::mangle_name(id);
+    auto addr = lookup_addr(ctx, id);
+    // If the address lookup fails.
+    if (!addr.first || addr.second == ExprKind::Unknown) {
+      // This is a "failed to find the output variable"
+      auto msg = "Invalid use of missing identifier: " + name;
+      auto err =
+          make_error(identifier.line(), identifier.col(),
+                     errors::CompilerError::MissingIdentifier, std::move(msg));
+      return StatResult::Err(std::move(err));
+    }
+
+    // Otherwise, we have a valid address.
+    // -- don't bother with validating the constraint, just push it.
+    constraints += op->constraint();
+    constraints.push_back(',');
+    // Push the address to the results vector.
+    results.push_back(addr.first);
+  }
+
+  // Inputs: evaluate (codegen) the variable to get its loaded value and push it
+  // into a vector for the call.
+  std::vector<Value *> args;
+  for (auto &op : m_in_ops) {
+    auto &identifier = op->identifier();
+    auto try_val = identifier.codegen(ctx);
+    // If we fail to load the identifier, then it doesn't exist; bail out.
+    if (try_val.is_err()) {
+      return StatResult::Err(std::move(try_val).err());
+    }
+    // Otherwise, assume it's valid.
+    constraints += op->constraint();
+    constraints.push_back(',');
+    auto val = std::move(try_val).unwrap();
+    args.push_back(val.val);
+  }
+
+  // Clobbered registers: these need to be in the form: ~{reg} for the IRbuilder
+  // string.
+  for (auto reg : m_clob_regs) {
+    // Start off the string
+    std::string clob{"~{"};
+    clob.reserve(reg.size());
+    for (auto ch : reg) {
+      // Skip appending % if it was accidentally typed.
+      if (ch == '%')
+        continue;
+
+      clob.push_back(ch);
+    }
+    // Push the closing brace:
+    // -> I don't know if it's completely necessary:
+    //    I think the parser only validates the opening brace,
+    //    but just in case.
+    clob.push_back('}');
+
+    // Add it to the constraints string.
+    constraints += clob;
+    constraints.push_back(',');
+  }
+
+  // Labels:
+  std::vector<BasicBlock *> labels;
+  for (auto &label : m_goto_labels) {
+    // Look up the label; if there's no BB, return an error.
+    auto block = ctx.get_goto_block(label);
+    // This is a hard error: failed to find the goto label.
+    if (!block) {
+      auto msg = "Invalid use of missing label: " + label;
+      auto err =
+          make_error(line(), col(), errors::CompilerError::MissingIdentifier,
+                     std::move(msg));
+      return StatResult::Err(std::move(err));
+    }
+    // Otherwise, append a label constraint: !_ e.g. !i
+    // -> !i won't consume the BB and tells llvm "don't consume this."
+    constraints += "!i";
+    constraints.push_back(',');
+  }
+
+  // Pop the final comma off the constraints string (if it's there);
+  if (!constraints.empty()) {
+    // These asserts both have to hold for the impl to be correct.
+    assert(constraints.back() == ',' &&
+           "Non-empty constraints string doesn't end with a comma.");
+    constraints.pop_back();
+    assert(!constraints.empty() &&
+           "Constraints string only had a single comma.");
+  }
+
+  // Create the inline asm (function):
+  // NOTE: I believe this might hard-assert if the assembly is wrong.
+  // ** Assert will get stripped out if NDEBUG is defined.
+  // --> forking instead of a thread should isolate the process
+  //     but it should crash anyway; it'd just be nicer to handle it with the
+  //     internal errors api to keep things consistent..
+
+  // Validate the assembly operand to hopefully avoid crashing the inline asm.
+  // (it will hard abort on the string being wrong.)
+  // --basically, I assume here, that it parses the constraints string
+  //   and verifies that the operands match up.
+  //
+  // --This can be looked up in the source code to confirm.
+  auto err = InlineAsm::verify(f_type, constraints);
+  if (err) {
+    // err -should- coerce into EhError, but if not,
+    // just do it here.
+    auto loc = errors::EhErrorLocated(std::move(err), line(), col());
+    // -> The llvm error itself is likely to have a better message than I could
+    //    write here about what's going on.
+    // -> Just pass in and return it.
+    return StatResult::Err(std::move(loc));
+  }
+
+  auto ia = InlineAsm::get(f_type, asm_string, constraints, true);
+
+  // The call diverges from here:
+  // If we have labels, set up a callbr.
+  // Otherwise, set up a call and unpack the arguments.
+  if (jumps) {
+    // Set up the callbr.
+    // Create a basic block to default jump into
+    auto parent = ctx.builder().GetInsertBlock()->getParent();
+    assert(parent && "Twit exists outside of function.");
+    auto dd = BasicBlock::Create(ctx.ctx(), "asm_fallthrough", parent);
+    auto call = ctx.builder().CreateCallBr(ia, dd, labels, args);
+
+    // Check whether there's a terminator (unlikely to be one, but who knows).
+    auto cur_block = ctx.builder().GetInsertBlock();
+    // NOTE: this should never be null; if it segfaults, something's wrong with
+    // the implementation.
+    if (!cur_block->getTerminator()) {
+      // Branch always into the dd.
+      ctx.builder().CreateBr(dd);
+    }
+
+    // Set the cursor to the dd
+    ctx.builder().SetInsertPoint(dd);
+  } else {
+    // Otherwise, create a function call and unpack if there are arguments
+    auto call = ctx.builder().CreateCall(ia, args, "asm_call");
+    // Handle unpacking the arguments (if any)
+
+    // 1 arg: word type, basic store.
+    if (num_outputs == 1) {
+      assert(results.size() == 1 &&
+             "Result vector should have 1 address but doesn't.");
+
+      // The result here is the CallInst:
+      // Emit the store.
+      ctx.builder().CreateStore(call, results[0]);
+
+      // More than one arg, struct, unpack.
+    } else if (num_outputs > 0) {
+      assert(num_outputs == results.size() && "Result vector doesn't match the "
+                                              "number of output "
+                                              "operands.");
+      for (size_t i = 0; i < num_outputs; ++i) {
+        // Pull the value out of the struct.
+        auto val = ctx.builder().CreateExtractValue(call, i, "asm_result");
+        // Store it.
+        ctx.builder().CreateStore(val, results[i]);
+      }
+    }
+  }
+
+  // Voila.
   return StatResult::Ok();
 }
 

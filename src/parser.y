@@ -26,34 +26,30 @@
 %define parse.error  verbose
 
 %code requires {
-  /* Add any includes, forward declarations here.*/
-  #include<iostream>
   #include<sstream>
   #include<memory>
   #include<vector>
   #include<cassert>
   #include<algorithm>
   #include "ast.hpp"
+   /* This holds some convenience functions to handle string matching for
+      things in the stdlib that require intervention.
+   */
   #include "name_mangling.hpp"
+   /* This holds the errors namepsace for access to EhErrorLocated. */
+  #include "errors.hpp"
    /* Holds binops/unary ops with their actual
       semantic meaning separated from token. */
   #include "ops.hpp"
-   /* This contains ParserDriver class that will
-      hold the final AST.
-
-      It has an internal unique pointer to ASTStatement that 
-      can be consumed via method call after parsing (if it went properly).
-      */
   #include "driver.hpp"
 
 }
 
 %code 
 {
-  /* Define yylex: must have the same signature in lexer.l  */
   yy::Parser::symbol_type yylex(void *yyscanner, yy::location &loc, ParserDriver &driver);
   bool valid_word_case_list(const std::vector<std::unique_ptr<ASTStatement>>& cases);
-  std::unique_ptr<ASTExpr> check_swap_args_nargs(std::unique_ptr<ASTExpr> id, std::vector<std::unique_ptr<ASTExpr>> params, yy::location &loc); 
+  std::unique_ptr<ASTExpr> check_swap_pseudofns(std::unique_ptr<ASTExpr> id, std::vector<std::unique_ptr<ASTExpr>> params, yy::location &loc, const ParserDriver& driver); 
 }
 
  /* NOTE: I think it -should- be possible to handle the manifests (macros)
@@ -62,76 +58,25 @@
    More on this in implementation_notes.txt
  */
 
- /* TODO: enforce lvalue assignment invariant during parsing.
-    -> lhs has to be ASTVariableExpr or ASTWordDeref (or ASTStringDeref on =)
-    
-    TODO: double check the precedence rules for binops & assignment.
 
-    TODO: add location info into the AST once AST classes have been updated.
-
-    TODO: update the parsing code blocks for twit_ops.
-        
- */
-
-
-  /* NONTERMINALS */
-
- /* NOTE: these -always- need to be explicitly moved with std::move
-    when pulling out of bison variables. 
-    -- I've most likely forgotten one or two nonterminals that are required
-    -- Try to find these ASAP.
-    -- Then format a little more nicely.
-    -- Some of these might actually require a concrete node type (or dynamic cast).
-    */
-
+  /* NONTERMINALS :
+     - NOTE: goto_labels, g_labels, etc. are nonterminals for twit/inline assembly.
+     - Goto is a token and the goto/label statement productions have fewer nonterminals to travel through.
+  */
 %nterm <std::unique_ptr<ASTStatementList>> program statement_list
 %nterm <std::unique_ptr<ASTStatement>> module function external statement simple_statement auto_statement extern_statement if_statement select_statement alternative_statement iterative_statement goto_statement decl_statement transfer_statement interrupt_control_statement twit_statement twit_defn next_statement break_statement return_statement repeat_statement while_statement for_statement string_select_statement word_select_statement string_case word_case auto_var
-
- /* ALL nonterminals that inherit from ASTExpr should be placed here
-   */
-%nterm <std::unique_ptr<ASTExpr>> value numeric string_constant initial_value list_element auto_size twit_op clob_reg asm_template  loop_ind constant named_case numeric_case signed_numeric 
-
-
-/*All nonterminals that evaluate to a vector of ASTExprs should be placed here*/
-%nterm <std::vector<std::unique_ptr<ASTExpr>>> fn_args initial_list list output_operands input_operands twit_ops clobbered_registers clob_regs arg_list 
-/*All nonterminals that evaluate to a vector of ASTStatements should be placed here*/
+%nterm <std::unique_ptr<ASTExpr>> value numeric string_constant initial_value list_element auto_size loop_ind constant named_case numeric_case signed_numeric 
+%nterm <std::unique_ptr<ASTTwitOp>> twit_op
+%nterm <std::vector<std::unique_ptr<ASTTwitOp>>> input_operands output_operands twit_ops
+%nterm <std::vector<std::unique_ptr<ASTExpr>>> fn_args initial_list list arg_list 
 %nterm <std::vector<std::unique_ptr<ASTStatement>>> auto_defns_list string_case_list word_case_list
-
 %nterm <std::pair<std::unique_ptr<ASTExpr>, std::unique_ptr<ASTExpr>>> w_label word_comp non_relational
-
-
- /* Identifier propagates up the token string.
-    Since identifier can appear in multiple different ways in the grammar
-    (And an ASTIdentifier node is redundant), this
-    lets the higher-order production dictate the semantics of the identifier.
-    */
-%nterm <std::string> identifier initial_string
-%nterm <std::vector<std::string>> param_list formal_param_list extern_list
+%nterm <std::string> identifier initial_string asm_template clob_reg g_label
+%nterm <std::vector<std::string>> param_list formal_param_list extern_list clobbered_registers clob_regs goto_labels g_labels
 %nterm <size_t> external_size
-
- /* TODO: Add additional data as required:
-    - Use the ASTClass constructor signatures to guide what specific data should
-      be propagated from nterms.
- */
-
-  /* Anything that returns a literal token up the parse tree should be put here */
-  /* (This is an alias). */
 %nterm <Unop> unary_op
-
 %nterm <Binop> relational_op
-
- /* I don't remember if void nonterminals need to be declared */
 %nterm default
-
-  /* NOTE: if the data comes up in its proper type and doesn't need
-   further transformation, it doesn't need to be necessarily assigned.
-   Bison will call $$ = $1 if it's not assigned.
-   
-    I -assume- this means nullptr/uninitialized data for the current implementation,
-    so this might be able to run a pass over the example code again.
-
-    Hooking into the AST will probably be more useful though.
-   */
 
 /* TERMINALS/TOKENS */
 /* String tokens */
@@ -141,72 +86,61 @@
 /* Integral */
 %token <size_t> NUMBER
 
-  /* NOTE: I believe that bison does generate a separate token class.
-     Use that to put the type information into AST.cpp */
+ /* TODO: test these out and see if they're hard to read:
+    -They may work better if they've got single-quotes around the token literal. 
+  */
 
 /* KEYWORDS */
 /* auto break case default disable else enable extrn for goto if next return select while repeat */
-%token AUTO EXTRN
+%token AUTO "auto" EXTRN "extrn"
 /* Control Flow */
-%token REPEAT FOR WHILE BREAK NEXT GOTO RETURN IF ELSE
+%token REPEAT "repeat" FOR "for" WHILE "while" BREAK "break" NEXT "next" GOTO "goto" RETURN "return" IF "if" ELSE "else"
 /* RANGE_OP is ::  -> it's only for select cases.*/
-%token SELECT CASE DEFAULT RANGE_OP
+%token SELECT "select" CASE "case" DEFAULT "default" RANGE_OP "::"
 /* Interrupt Control */
-%token ENABLE DISABLE
+%token ENABLE "enable" DISABLE "disable"
 /* Inline assembly */
-%token TWIT
+%token TWIT "twit"
 /* Assignment */
-%token ASSIGN PLUSEQ MINUSEQ TIMESEQ DIVEQ MODEQ 
-%token RSHIFTEQ LSHIFTEQ ANDEQ XOREQ OREQ
+%token ASSIGN "=" PLUSEQ "+=" MINUSEQ "-=" TIMESEQ "*=" DIVEQ "/=" MODEQ "%="
+%token RSHIFTEQ ">>=" LSHIFTEQ "<<=" ANDEQ "&=" XOREQ "^=" OREQ "|="
 
 /* MULTIPLE SEMANTIC (unary and binary):
   -Bitwise And (binary)
   -Address operator (unary)
 */
-%token AMP 
+%token AMP "&"
 /* As does asterisk */
-%token ASTR
+%token ASTR "*"
 
 /* Binops (that aren't assignment)  */
 /* Relational  */
-%token EQ NEQ GT GTEQ LT LTEQ
+%token EQ "==" NEQ "!=" GT ">" GTEQ ">=" LT "<" LTEQ "<="
 /* Arithmetic */
-%token PLUS MINUS
-%token DIV MOD
+%token PLUS "+" MINUS "-"
+%token DIV "/" MOD "%"
 /* Bitwise */
-%token BITOR XOR
+%token BITOR "|" XOR "^"
 /* Logical */
-%token LAND LOR LSHIFT RSHIFT
+%token LAND "&&" LOR "||" LSHIFT "<<" RSHIFT ">>"
 /* Special*/
 /* The ternary ? */
-%token QUERY
+%token QUERY "?"
 
 /* Unary ops (non-pointer) */
 /* Arithmetic */
-%token INC DEC
+%token INC "++" DEC "--"
 /* Bitwise */
-%token BITNOT 
+%token BITNOT "~"
 /* Logical */
-%token LNOT 
+%token LNOT "!"
 
 /* Syntax tokens */
-/* ( )
--> technically this could (should) be something like 
-   LPAREN, RPAREN
+%token LMOE "(" RMOE ")"
+%token LCURLY "{" RCURLY "}"
+%token LLARRY "[" RLARRY "]"
 
--> but these are unambiguous and more *fun*
--> (They will probably be changed when I'm too futzed to remember this)
-*/
-%token LMOE RMOE
-/* { }*/
-%token LCURLY RCURLY
-/* [ ] 
--> technically this could (should) be something like 
-   LSQUARE, RSQUARE
-*/
-%token LLARRY RLARRY
-
-%token COLON SEMI COMMA
+%token COLON ":" SEMI ";" COMMA ""
 
 %lex-param {void *lexer} {yy::location &loc} {ParserDriver& driver}
 %parse-param {void *lexer} {yy::location &loc} {ParserDriver& driver}
@@ -226,10 +160,6 @@
 
 %start start 
 
-/* NOTE: There are some cases I suspect may not be properly shift/reducing. 
-   Word/String select may present some issues and may benefit from further left-factoring.
-*/
-
 %%
 
   /* Top level eh-program */
@@ -240,11 +170,6 @@ start: program {
 
 program : module {
 
-         /* TODO: figure out whether to make default constructors
-            virtual or just send the empty vector here.
-            ASTSTatementList is the only node known thus far to
-            encounter this issue and is -incredibly annoying-.
-         */
           auto mod = ASTStatementList({loc.begin.line, loc.begin.column});
           mod.add_statement(std::move($1));
           $$ = std::make_unique<ASTStatementList>(std::move(mod));
@@ -658,32 +583,13 @@ twit_statement : TWIT LMOE twit_defn RMOE {
                }
                ;
 
-twit_defn : asm_template COLON output_operands COLON input_operands COLON clobbered_registers {
-            /*  Each of these nonterminals are returning ASTExpr.
-                asm_template should be ASTStringConst
-                output_operands should be a vector of uniq_ptrs to ASTTwitOp(s)
-                input_operands should also be a vector of uniq_ptrs to ASTTwitOp(s)
-                clobbered_registers shold be a vector of uniq_ptrs to ASTStringConst
-
-                -- Return ASTTwit in this function.
-
-                -- Likely good to do -some- sort of typechecking
-                   but this can happen once this is parsing the example file again.
-                
-            */
-            auto twit = ASTTwit(std::move($1), std::move($3), std::move($5), std::move($7), {loc.begin.line, loc.begin.column});
+twit_defn : asm_template COLON output_operands COLON input_operands COLON clobbered_registers COLON goto_labels {
+            auto twit = ASTTwit(std::move($1), std::move($3), std::move($5), std::move($7), std::move($9), {loc.begin.line, loc.begin.column});
             $$ = std::make_unique<ASTTwit>(std::move(twit));
           }
           ;
 
-  /* TODO: this might actually need to be a vector of asm template strings? 
-      I have to double check how llvm/gcc do their inline assembly.
-      -> Or join it when the recursion ends.
-      
-      ** Come back to this once the complexity and abstraction in ASTTwit is reduced.
-         It's unnecessary
-  */
-asm_template : string_constant{ 
+asm_template : STRING_CONST { 
                $$ = std::move($1);
              }
              ;
@@ -710,12 +616,7 @@ twit_ops : twit_op {
          ;
 
 
-twit_op : string_constant LMOE identifier RMOE {
-          /* This has to build the ASTTwitOp: 
-             m_constraint = STRING_CONST
-             m_identifier = ASTExpr (ASTVariableExpr).
-             return std::make_unique(ASTTwitOp)
-          */
+twit_op : STRING_CONST LMOE identifier RMOE {
           auto id = std::make_unique<ASTVariableExpr>(ASTVariableExpr(std::move($3), {loc.begin.line, loc.begin.column}));
           auto op = ASTTwitOp(std::move($1), std::move(id), {loc.begin.line, loc.begin.column});
           $$ = std::make_unique<ASTTwitOp>(std::move(op));
@@ -738,11 +639,33 @@ clob_regs : clob_reg {
           }
           ;
 
-clob_reg : string_constant {
+clob_reg : STRING_CONST {
            /* This has to return ASTStringConst*/
            $$ = std::move($1);
          }
          ;
+
+goto_labels : { /* Null -> empty vector */ }
+            | g_labels {
+              /* This is effectively identical to clobbered_registers,
+                 It's just a lot easier to debug with named rules.
+               */
+              $$ = std::move($1);
+            }
+            ;
+
+g_labels : g_label {
+           $$.push_back(std::move($1));
+         }
+         | g_labels COMMA g_label {
+           $$.push_back(std::move($3));
+           $$ = std::move($1);
+         }
+         ;
+ g_label: STRING_CONST {
+          $$ = std::move($1); 
+         };
+
 
 alternative_statement : if_statement { 
                         /*Propagates ASTIf*/
@@ -858,7 +781,7 @@ word_select_statement : SELECT LMOE value RMOE LCURLY word_case_list RCURLY {
                         /* Returns unique ptr to ASTWordSelect */
                         auto w_cases = std::move($6);
                         if (!valid_word_case_list(w_cases)) {
-                           yy::Parser::error(loc, "Overlapping word-select ranges."); 
+                           driver.set_semantic_error(loc.begin.line, loc.begin.column, errors::CompilerError::Unspecified, "Overlapping word-select ranges.");
                            YYABORT;
                         }
                         auto w_select = ASTWordSelect(std::move($3), std::move(w_cases), {loc.begin.line, loc.begin.column});
@@ -888,7 +811,7 @@ word_case : w_label statement {
                If it's ASTWordCase, add the std::unique_ptr<std::pair<ASTExpr, ASTExpr>>
                to the RHS' word-case vector with .add_case(...) and bubble it up.
               
-               If it's ASTDefault, then it's known to be at the very end of
+               If it's ASTDefault, then its known to be at the very end of
                the word_case list -> consume the ASTDefault node and pass it in
                to the ASTWordCase constructor.
 
@@ -954,7 +877,7 @@ word_comp : non_relational {
                 /* Codegen is all inclusive for simplicity, so the offset is done here.
 
                    NOTE: this is not the most ideal way of accomplishing the numerical adjustment,
-                   value() shouldn't really be mutable, but I'd rather lick sandpaper than try
+                   value() shouldn't really be mutable, but Id rather lick sandpaper than try
                    and make builders happen with unique_ptr everywhere.
                 */
                 (side -> value()) = (side -> value()) - 1;
@@ -1005,8 +928,7 @@ word_comp : non_relational {
               }
                /* This is technically unreachable by the grammar. */
               default: {
-               yy::Parser::error(loc, "Invalid operator used in word select");
-               YYABORT;
+               assert(false && "Unreachable: invalid operator in word select.");
                }
             }
           }
@@ -1033,7 +955,8 @@ non_relational : numeric_case {
                  if (lhs -> value() > rhs -> value ()) {
                    std::stringstream err_msg;
                    err_msg << "Warning: Empty range! min:" << lhs -> value() << "max: " << rhs -> value();
-                   yy::Parser::error(loc, err_msg.str());
+                   /* Emit a small warning; this isn't illegal, but it's most likely undesired behavior. */
+                   driver.emit_parse_warning(loc.begin.line, loc.begin.column, err_msg.str());
                  }
 
                  $$ = std::make_pair<std::unique_ptr<ASTExpr>, std::unique_ptr<ASTExpr>>(
@@ -1150,7 +1073,8 @@ value : LMOE value RMOE {
           case ASTType::ASTVariableExpr:
             break;
           default:
-            { yy::Parser::error(loc, "Invalid lvalue reference: Lhs is not a callable.");
+            { 
+              driver.set_semantic_error(loc.begin.line, loc.begin.column, errors::CompilerError::IllegalLvalue, "Invalid lvalue reference: not a callable.");
               YYABORT;
              }
         } 
@@ -1161,7 +1085,7 @@ value : LMOE value RMOE {
             -- For now this is just a bandaid to get the 
                codegen going for example programs.
          */
-        $$ = check_swap_args_nargs(std::move(id), std::move($3), loc);
+        $$ = check_swap_pseudofns(std::move(id), std::move($3), loc, driver);
       }
       | value INC %prec POSTFIX { 
         auto post_inc = ASTPostIncDec(IncrementType::Increment, std::move($1), {loc.begin.line, loc.begin.column});
@@ -1290,7 +1214,7 @@ value : LMOE value RMOE {
         /* ASTBinop */
         std::unique_ptr<ASTExpr> lhs = std::move($1);
         if (lhs -> type() == ASTType::ASTStringDeref) {
-            yy::Parser::error(loc, "Illegal plus-assign to byte-name."); 
+            driver.set_semantic_error(loc.begin.line, loc.begin.column, errors::CompilerError::IllegalLvalue, "Illegal plus-assignment to byte-name");
             YYABORT;
         }
         auto binop = ASTBinop(Binop::PlusEq, std::move(lhs), std::move($3), {loc.begin.line, loc.begin.column});
@@ -1300,7 +1224,7 @@ value : LMOE value RMOE {
         /* ASTBinop */
         std::unique_ptr<ASTExpr> lhs = std::move($1);
         if (lhs -> type() == ASTType::ASTStringDeref) {
-            yy::Parser::error(loc, "Illegal minus-assign to byte-name."); 
+            driver.set_semantic_error(loc.begin.line, loc.begin.column, errors::CompilerError::IllegalLvalue, "Illegal minus-assignment to byte-name");
             YYABORT;
         }
         auto binop = ASTBinop(Binop::MinusEq, std::move(lhs), std::move($3), {loc.begin.line, loc.begin.column});
@@ -1310,7 +1234,7 @@ value : LMOE value RMOE {
         /* ASTBinop */
         std::unique_ptr<ASTExpr> lhs = std::move($1);
         if (lhs -> type() == ASTType::ASTStringDeref) {
-            yy::Parser::error(loc, "Illegal mul-assign to byte-name."); 
+            driver.set_semantic_error(loc.begin.line, loc.begin.column, errors::CompilerError::IllegalLvalue, "Illegal Mul-assignment to byte-name");
             YYABORT;
         }
         auto binop = ASTBinop(Binop::TimesEq, std::move(lhs), std::move($3), {loc.begin.line, loc.begin.column});
@@ -1320,7 +1244,7 @@ value : LMOE value RMOE {
         /* ASTBinop */
         std::unique_ptr<ASTExpr> lhs = std::move($1);
         if (lhs -> type() == ASTType::ASTStringDeref) {
-            yy::Parser::error(loc, "Illegal div-assign to byte-name."); 
+            driver.set_semantic_error(loc.begin.line, loc.begin.column, errors::CompilerError::IllegalLvalue, "Illegal Div-assignment to byte-name");
             YYABORT;
         }
         auto binop = ASTBinop(Binop::DivEq, std::move(lhs), std::move($3), {loc.begin.line, loc.begin.column});
@@ -1330,7 +1254,7 @@ value : LMOE value RMOE {
         /* ASTBinop */
         std::unique_ptr<ASTExpr> lhs = std::move($1);
         if (lhs -> type() == ASTType::ASTStringDeref) {
-            yy::Parser::error(loc, "Illegal mod-assign to byte-name."); 
+            driver.set_semantic_error(loc.begin.line, loc.begin.column, errors::CompilerError::IllegalLvalue, "Illegal Mod-assignment to byte-name");
             YYABORT;
         }
         auto binop = ASTBinop(Binop::ModEq, std::move(lhs), std::move($3), {loc.begin.line, loc.begin.column});
@@ -1340,7 +1264,7 @@ value : LMOE value RMOE {
         /* ASTBinop */
         std::unique_ptr<ASTExpr> lhs = std::move($1);
         if (lhs -> type() == ASTType::ASTStringDeref) {
-            yy::Parser::error(loc, "Illegal shift-assign to byte-name."); 
+            driver.set_semantic_error(loc.begin.line, loc.begin.column, errors::CompilerError::IllegalLvalue, "Illegal Shift-assignment to byte-name");
             YYABORT;
         }
         auto binop = ASTBinop(Binop::LshiftEq, std::move(lhs), std::move($3), {loc.begin.line, loc.begin.column});
@@ -1350,7 +1274,7 @@ value : LMOE value RMOE {
         /* ASTBinop */
         std::unique_ptr<ASTExpr> lhs = std::move($1);
         if (lhs -> type() == ASTType::ASTStringDeref) {
-            yy::Parser::error(loc, "Illegal shift-assign to byte-name."); 
+            driver.set_semantic_error(loc.begin.line, loc.begin.column, errors::CompilerError::IllegalLvalue, "Illegal Shift-assignment to byte-name");
             YYABORT;
         }
         auto binop = ASTBinop(Binop::RshiftEq, std::move(lhs), std::move($3), {loc.begin.line, loc.begin.column});
@@ -1360,7 +1284,7 @@ value : LMOE value RMOE {
         /* ASTBinop */
         std::unique_ptr<ASTExpr> lhs = std::move($1);
         if (lhs -> type() == ASTType::ASTStringDeref) {
-            yy::Parser::error(loc, "Illegal and-assign to byte-name."); 
+            driver.set_semantic_error(loc.begin.line, loc.begin.column, errors::CompilerError::IllegalLvalue, "Illegal AND-assignment to byte-name");
             YYABORT;
         }
         auto binop = ASTBinop(Binop::AndEq, std::move(lhs), std::move($3), {loc.begin.line, loc.begin.column});
@@ -1370,7 +1294,7 @@ value : LMOE value RMOE {
         /* ASTBinop */
         std::unique_ptr<ASTExpr> lhs = std::move($1);
         if (lhs -> type() == ASTType::ASTStringDeref) {
-            yy::Parser::error(loc, "Illegal xor-assign to byte-name."); 
+            driver.set_semantic_error(loc.begin.line, loc.begin.column, errors::CompilerError::IllegalLvalue, "Illegal XOR-assignment to byte-name");
             YYABORT;
         }
         auto binop = ASTBinop(Binop::XorEq, std::move(lhs), std::move($3), {loc.begin.line, loc.begin.column});
@@ -1380,7 +1304,7 @@ value : LMOE value RMOE {
         /* ASTBinop */
         std::unique_ptr<ASTExpr> lhs = std::move($1);
         if (lhs -> type() == ASTType::ASTStringDeref) {
-            yy::Parser::error(loc, "Illegal or-assign to byte-name."); 
+            driver.set_semantic_error(loc.begin.line, loc.begin.column, errors::CompilerError::IllegalLvalue, "Illegal Or-assignment to byte-name");
             YYABORT;
         }
         auto binop = ASTBinop(Binop::OrEq, std::move(lhs), std::move($3), {loc.begin.line, loc.begin.column});
@@ -1481,7 +1405,7 @@ identifier : IDENTIFIER {
     --> i.e. If this throws any bugs, it should only be the casting.
         a nullptr problem indicates an issue with the grammar implementation.
 
-    TODO: move most of these to a separate file--it's much harder to debug/write code here.
+    TODO: look at moving most of these to a separate file--it's much harder to debug/write code here.
     ** Syntax highlighting is -fuzzing- out and it's very difficult to read verbose code here.
  */
 std::vector<std::pair<ptrdiff_t, ptrdiff_t>> case_pair_maker(const std::vector<std::unique_ptr<ASTStatement>>& cases) {
@@ -1497,7 +1421,6 @@ std::vector<std::pair<ptrdiff_t, ptrdiff_t>> case_pair_maker(const std::vector<s
     if (type == ASTType::ASTDefaultCase){
       continue;
     }
-
 
     // Grab the raw pointer and manipulate.
     ASTWordCase* w_ref = static_cast<ASTWordCase*>(w_case.get());
@@ -1565,30 +1488,36 @@ bool no_overlaps(std::vector<std::pair<ptrdiff_t, ptrdiff_t>>& pairs) {
 bool valid_word_case_list(const std::vector<std::unique_ptr<ASTStatement>>& cases){
   // This will never ever hit; a word-case list, by the grammar,
   // is always at least 1 member.
-  // But, an empty case list is invalid by the semantics of this function.
+  // But, an empty case list is still invalid.
   if (cases.empty()) {
     return false;
   }
+
   // Because word cases can possibly have fallthroughs
   // the vacuous pair has to be validated later :(.
-
   auto pairs = case_pair_maker(cases);
   return no_overlaps(pairs);
 }
- /* 
+ /* NOTE: I believe this signature itself is generated, even if the
+    location object is also a class member.
     ** loc.begin.line -> line start
     ** loc.end.line -> line end
     ** loc.begin.column -> column start
     ** loc.end.column -> column end
  */
 void yy::Parser::error(const yy::location& l, const std::string& m) {
-  std::cerr << "Line: " << l.begin.line << " Col: " << l.begin.column << "Error: " << m << std::endl;
+  /* It's fine to just access member variables here. 
+     Set the parser error with the convenience function and let yyterminate
+     (called afterward) just end parsing.
+     NOTE: if using the error recovery api, this will get clobbered if
+     there's an additional error.
+     - Failing early seems preferable though.
+  */
+  driver.set_parse_error(l.begin.line, l.begin.column, m);
+
 }
-  /* TODO: This also need to handle casting directives once added into the ast.
-     TODO: return a result to propagate if there are semantic violations (e.g. pointer directives with n args), .Arg with more than one argument.
-     TODO: remove the assertions.
-     */  
-std::unique_ptr<ASTExpr> check_swap_args_nargs(std::unique_ptr<ASTExpr> id, std::vector<std::unique_ptr<ASTExpr>> params, yy::location& loc){
+
+std::unique_ptr<ASTExpr> check_swap_pseudofns(std::unique_ptr<ASTExpr> id, std::vector<std::unique_ptr<ASTExpr>> params, yy::location& loc, const ParserDriver& driver){
   if (id -> type() == ASTType::ASTVariableExpr) {
     auto &var = *static_cast<ASTVariableExpr*>(id.get());
 
@@ -1599,25 +1528,61 @@ std::unique_ptr<ASTExpr> check_swap_args_nargs(std::unique_ptr<ASTExpr> id, std:
     
     if (eh_mangle::is_arg(var.name())) {
       auto lhs = std::make_unique<ASTVariableExpr>(ASTVariableExpr(var.name(), {loc.begin.line, loc.begin.column}));
-      // This should be a proper error msg.
-      assert(params.size() == 1 && "Invalid number of arguments sent to .Arg");
+      
+      if (params.size() != 1) {
+        driver.emit_parse_warning(loc.begin.line, loc.begin.column, "Unexpected number of arguments sent to .Arg(n). This will return the first argument.");
+      }
+      
+      // By the grammar an index operation a[n] will always have an a and an n.
+      // Since .Arg is implemented as a pseudofunction that desugars to args[n],
+      // this has to do some massaging.
+      //
+      // If params is an empty list, inject a small ASTNumber node into the tree so that
+      // the language's function semantics appear as specified.
+      if (params.empty()) {
+        // Construct a unique pointer to ASTNumber in the back of the params vector so that it
+        // has at least one memember.
+        params.emplace_back(std::make_unique<ASTNumber>(ASTNumber(0, {loc.begin.line, loc.begin.column})));
+      }
+
       auto swap = ASTWordDeref(std::move(lhs), std::move(params[0]), {loc.begin.line, loc.begin.column});
       return std::make_unique<ASTWordDeref>(std::move(swap));
     }
 
     if (eh_mangle::is_ptr_cast(var.name())){
-      assert(params.size() == 1 && "Invalid number of arguments to casting directive");
+      if (params.size() != 1) {
+        driver.emit_parse_warning(loc.begin.line, loc.begin.column, "Unexpected number of arguments sent to .Ptr(n). Behavior is undefined.");
+      }
+      // ASTCast will handle nullptr; if params.is_empty, push nullptr.
+      if (params.empty()) {
+        params.push_back(nullptr);
+      }
+      
       auto cast = ASTCast(std::move(params[0]), CastType::Pointer, {loc.begin.line, loc.begin.column});
       return std::make_unique<ASTCast>(std::move(cast));
       
     }
     if (eh_mangle::is_word_cast(var.name())) {
-      assert(params.size() == 1 && "Invalid number of arguments to casting directive");
+      if (params.size() != 1) {
+        driver.emit_parse_warning(loc.begin.line, loc.begin.column, "Unexpected number of arguments sent to .Wrd(n). Behavior is undefined.");
+      }
+
+      // ASTCast will handle nullptr; if params.is_empty, push nullptr.
+      if (params.empty()) {
+        params.push_back(nullptr);
+      }
+
       auto cast = ASTCast(std::move(params[0]), CastType::Word, {loc.begin.line, loc.begin.column});
       return std::make_unique<ASTCast>(std::move(cast));
     }
     if (eh_mangle::is_byte_cast(var.name())){
-      assert(params.size() == 1 && "Invalid number of arguments to casting directive");
+      if (params.size() != 1) {
+        driver.emit_parse_warning(loc.begin.line, loc.begin.column, "Unexpected number of arguments sent to .Byt(n). Behavior is undefined.");
+      }
+      // ASTCast will handle nullptr; if params.is_empty, push nullptr.
+      if (params.empty()) {
+        params.push_back(nullptr);
+      }
       auto cast = ASTCast(std::move(params[0]), CastType::Byte, {loc.begin.line, loc.begin.column});
     }
   } 

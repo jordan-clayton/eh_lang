@@ -475,26 +475,24 @@ public:
   void print_node(size_t depth, std::ostream &) override;
 };
 
-// TODO: redesign this.
-// ** the constraint is just a string-literal
-// ** double-check the "identifiers" -> I think it's just an identifier symbol
-// that's
-//    required.
-//
 // This is for holding input/output operands.
-class ASTTwitOp : public ASTExpr {
-  // m_constraint is expected to be of type ASTStringConst
-  // m_identifier is expected to be a VariableExpr.
-  std::unique_ptr<ASTExpr> m_constraint, m_identifier;
+// It doesn't do "codegen", so much as it serves as a
+// tuple-struct class for ASTTwit
+class ASTTwitOp : public AST {
+  std::string m_constraint;
+  std::unique_ptr<ASTVariableExpr> m_identifier;
 
 public:
-  ASTTwitOp(std::unique_ptr<ASTExpr> constraint,
-            std::unique_ptr<ASTExpr> identifier, SourceLocation loc)
-      : ASTExpr{ASTType::ASTTwitOp, loc}, m_constraint{std::move(constraint)},
+  ASTTwitOp(std::string constraint, std::unique_ptr<ASTVariableExpr> identifier,
+            SourceLocation loc)
+      : AST{ASTType::ASTTwitOp, loc}, m_constraint{std::move(constraint)},
         m_identifier{std::move(identifier)} {}
 
-  Result<LLVMExprCodegen, errors::EhErrorLocated>
-  codegen(LlvmCodegenCtx &llc_ctx) override;
+  auto constraint() const & -> const std::string & { return m_constraint; }
+  // TODO: if all codegen methods are const, this should be changed so that
+  // this can also be const.
+  // It's error-prone to have a non-const reference to a node in the AST.
+  auto identifier() & -> ASTVariableExpr & { return *m_identifier; }
 
   void print_node(size_t depth) override;
   void print_node(size_t depth, std::ostream &) override;
@@ -958,22 +956,23 @@ public:
 };
 
 class ASTTwit : public ASTStatement {
-  // This is expected to be a string-constant (literal)
-  // If not, I've done something wrong because the grammar should prevent
-  // anything else.
-  std::unique_ptr<ASTExpr> m_asm_template;
+  std::string m_asm_template;
   // Similarly, m_out_ops and m_in_ops have to be holding type ASTTwitOps,
   // m_clob_regs has to be holding type string-literal (constant).
-  std::vector<std::unique_ptr<ASTExpr>> m_out_ops, m_in_ops, m_clob_regs;
+  std::vector<std::unique_ptr<ASTTwitOp>> m_out_ops, m_in_ops;
+  std::vector<std::string> m_clob_regs;
+  std::vector<std::string> m_goto_labels;
 
 public:
-  ASTTwit(std::unique_ptr<ASTExpr> asm_template,
-          std::vector<std::unique_ptr<ASTExpr>> out_ops,
-          std::vector<std::unique_ptr<ASTExpr>> in_ops,
-          std::vector<std::unique_ptr<ASTExpr>> clob_regs, SourceLocation loc)
+  ASTTwit(std::string asm_template,
+          std::vector<std::unique_ptr<ASTTwitOp>> out_ops,
+          std::vector<std::unique_ptr<ASTTwitOp>> in_ops,
+          std::vector<std::string> clob_regs,
+          std::vector<std::string> goto_labels, SourceLocation loc)
       : ASTStatement{ASTType::ASTTwit, loc},
         m_asm_template{std::move(asm_template)}, m_out_ops{std::move(out_ops)},
-        m_in_ops{std::move(in_ops)}, m_clob_regs{std::move(clob_regs)} {}
+        m_in_ops{std::move(in_ops)}, m_clob_regs{std::move(clob_regs)},
+        m_goto_labels{std::move(goto_labels)} {}
   Result<void, errors::EhErrorLocated>
   codegen(LlvmCodegenCtx &llc_ctx) override;
   void print_node(size_t depth) override;

@@ -21,16 +21,6 @@ static inline void print_location(SourceLocation *loc, std::ostream &out) {
   out << "Line: " << loc->line << " Col: " << loc->col << '\n';
 }
 
-// TODO: printing.
-// I can't quite remember if all of these are never nullptr.
-// But expect a segfault or two at nodes I've forgotten
-// until things are proper.
-// ** For now, the nullptr segfaults are helpful for sussing out goof-ups in
-//    parsing, so these will remain as they are.
-//
-// ** Some nullchecks -are- done (ASTTwit):
-//  - these should probably be removed when fuzz-testing
-//    the twit-ops parsing.
 void ASTFnDefn::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "ASTFnDefn: " << '\n';
@@ -311,7 +301,8 @@ void ASTTwitOp::print_node(size_t depth, std::ostream &out) {
 
   print_branch_chars(depth, out);
   out << "constraint: " << '\n';
-  m_constraint->print_node(depth + 1, out);
+  print_branch_chars(depth + 1, out);
+  out << m_constraint << '\n';
 
   print_branch_chars(depth, out);
   out << "identifier: " << '\n';
@@ -674,7 +665,8 @@ void ASTTwit::print_node(size_t depth, std::ostream &out) {
 
   print_branch_chars(depth, out);
   out << "template: " << '\n';
-  m_asm_template->print_node(depth + 1, out);
+  print_branch_chars(depth + 1, out);
+  out << m_asm_template << '\n';
 
   print_branch_chars(depth, out);
   out << "out_ops: " << '\n';
@@ -691,7 +683,8 @@ void ASTTwit::print_node(size_t depth, std::ostream &out) {
   print_branch_chars(depth, out);
   out << "clob_regs: " << '\n';
   for (auto &reg : m_clob_regs) {
-    reg->print_node(depth + 1, out);
+    print_branch_chars(depth + 1, out);
+    out << reg << '\n';
   }
 }
 
