@@ -4145,8 +4145,8 @@ Result<void, errors::EhErrorLocated> ASTTwit::codegen(Llctx &ctx) {
   // Create the function call type
   // The parameters are the input registers.
   // -> all parameters are "word"
-  std::vector<Type *> inputs(num_inputs, word_type);
-  auto f_type = FunctionType::get(return_type, inputs, false);
+  std::vector<Type *> input_types(num_inputs, word_type);
+  auto f_type = FunctionType::get(return_type, input_types, false);
 
   // Start building the constraints string, the output vector (for struct
   // unpacking), etc.
