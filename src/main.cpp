@@ -237,7 +237,7 @@ void process_file(CompilerContext const &ctx, const fs::path &file) {
   if (ir_res.is_err()) {
     // TODO: this should actually return the error
     // for now, just pass it over to the errors module.
-    errors::emit_error(std::move(res).err());
+    errors::emit_error(std::move(ir_res).err());
     assert(false && "TODO: Fix main signature and return the error.");
   }
 

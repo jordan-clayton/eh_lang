@@ -29,10 +29,6 @@
 //    are going to emit their location anyway, so there's no
 //    need to call emit_location at the root of a statement block.
 
-// TODO: ASTTwit still needs codegen.
-// ** The node needs major refactoring, so refrain from trying to
-//    make codegen happen until that's been fixed up.
-
 // TODO: review control flow nodes
 // - and make sure they all have dead_bb to follow the CreateBr.
 // - Similarly, review calls to CreateBr (terminators) to make sure that
@@ -3224,17 +3220,19 @@ Result<void, errors::EhErrorLocated> ASTStringVariable::codegen(Llctx &ctx) {
 // Gotos and labels don't really need to be mangled at all.
 Result<void, errors::EhErrorLocated> ASTGoto::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
+
   auto block = ctx.get_goto_block(m_label);
 
-  // This is a hard error, not invariant.
-  assert(block && "goto use-before-label.");
-
+  // If the block doesn't exist yet, assume it will.
+  // LLVM will catch malformed IR and per my knowledge,
+  // the only semantic rule (like B) is that the label has to be defined
+  // within the function.
   if (!block) {
-    auto msg = std::string("Missing label for goto: ") + m_label;
-    auto err =
-        make_error(line(), col(), errors::CompilerError::MissingIdentifier,
-                   std::move(msg));
-    return StatResult::Err(std::move(err));
+    auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
+    // This is an invariant.
+    assert(parent_fn && "Goto exists outside of a function.");
+    block = BasicBlock::Create(ctx.ctx(), m_label, parent_fn);
+    ctx.add_goto_label(m_label, block->getName().str(), block, line(), col());
   }
 
   // Create an unconditional branch (jump) to the goto block.
@@ -3259,15 +3257,31 @@ Result<void, errors::EhErrorLocated> ASTLabel::codegen(Llctx &ctx) {
 
   // This is an invariant.
   assert(parent_fn && "ASTLabel exists outside of a function.");
-  auto bb = BasicBlock::Create(ctx.ctx(), m_name, parent_fn);
+
+  // Check whether the label exists.
+  auto bb = ctx.get_goto_block(m_name);
+  // If it doesn't, this is the first time we've seen the label
+  // (ie. There's a previous goto that jumps here.)
+  bool new_label = false;
+  if (!bb) {
+    bb = BasicBlock::Create(ctx.ctx(), m_name, parent_fn);
+    new_label = true;
+  }
+
   // Create an unconditional branch to the block.
   ctx.builder().CreateBr(bb);
   ctx.builder().SetInsertPoint(bb);
-  // Add the goto label to the Llctx.
-  // ** this emits a warning on collisions, only the first label has
-  // significance.
-  ctx.add_goto_label(m_name, bb->getName().str(), bb, line(), col());
-  return StatResult::Ok();
+
+  // Add the goto label to the Llctx if it's not already in the table.
+  if (new_label) {
+    // ** this emits a warning on collisions, only the first label has
+    // significance.
+    ctx.add_goto_label(m_name, bb->getName().str(), bb, line(), col());
+  }
+
+  // The rest of the codegen is in the block that follows this particular label.
+  // Return the codegen for it.
+  return m_block->codegen(ctx);
 }
 
 Result<void, errors::EhErrorLocated> ASTReturn::codegen(Llctx &ctx) {
@@ -4090,14 +4104,8 @@ Result<void, errors::EhErrorLocated> ASTTwit::codegen(Llctx &ctx) {
   auto word_type = ctx.word_type();
 
   // Iterate over the characters.
-  // NOTE: this might need to be more clever:
-  // -> I'm not quite sure how to handle labels for goto
-  // TODO: come back to this: llvm does its labels differently.
-  // --cheap and dirty would be to use an accumulator, but it would be fragile.
-  //   (start offset num_inputs + num_clob_regs)
-  // --llvm label operands look like: ${i:l} (where i is the ith parameter).
-  // --gcc label operands look like: %l[label_name]
-  // ** i.e. this will eventually require more sophisticated parsing.
+  // NOTE: at the moment this isn't doing any clever parsing
+  // to allow explicit label names.
   for (size_t i = 0; i < asm_tmp.size(); ++i) {
     auto ch = asm_tmp[i];
     switch (ch) {
@@ -4108,10 +4116,10 @@ Result<void, errors::EhErrorLocated> ASTTwit::codegen(Llctx &ctx) {
         // Increment i, push '%'
         ++i;
         asm_string.push_back('%');
-        // Otherwise, it's %0, %1,... (parameter).
-        // -when- labels for operands aare implemented, this will need to
-        // be more sophisticated.
-      } else {
+      } else { // Otherwise, it's %0, %1,... (parameter).
+        // Just swap accordingly
+        // %0 -> $0
+        // Labels will be %{...} -> ${...}
         asm_string.push_back('$');
       }
       break;
@@ -4208,8 +4216,38 @@ Result<void, errors::EhErrorLocated> ASTTwit::codegen(Llctx &ctx) {
     args.push_back(val.val);
   }
 
+  // Labels:
+  std::vector<BasicBlock *> labels;
+  for (auto &label : m_goto_labels) {
+    // Look up the label; if there's no BB, it hasn't been created yet.
+    auto block = ctx.get_goto_block(label);
+    if (!block) {
+      // Create one: if the label doesn't end up getting defined,
+      // the program will be malformed, since the BB won't have a terminator.
+      auto parent_fn = ctx.builder().GetInsertBlock()->getParent();
+      assert(parent_fn && "Twit exists outside of a function.");
+      block = BasicBlock::Create(ctx.ctx(), label, parent_fn);
+
+      // This shouldn't ever collide, since we only hit this path if the label
+      // hasn't been defined yet.
+      ctx.add_goto_label(label, block->getName().str(), block, line(), col());
+    }
+
+    // Push the block to the labels vector and append the constraint
+    labels.push_back(block);
+
+    // !i won't consume the BB and tells llvm "don't consume this."
+
+    // I'm not 100% sure whether some additional care is required to
+    // handle label names and whatnot.
+    constraints += "!i";
+    constraints.push_back(',');
+  }
+
   // Clobbered registers: these need to be in the form: ~{reg} for the IRbuilder
   // string.
+  // --> These have to be evaluated last, or llvm will get mad about the
+  // constraint string.
   for (auto reg : m_clob_regs) {
     // Start off the string
     std::string clob{"~{"};
@@ -4229,25 +4267,6 @@ Result<void, errors::EhErrorLocated> ASTTwit::codegen(Llctx &ctx) {
 
     // Add it to the constraints string.
     constraints += clob;
-    constraints.push_back(',');
-  }
-
-  // Labels:
-  std::vector<BasicBlock *> labels;
-  for (auto &label : m_goto_labels) {
-    // Look up the label; if there's no BB, return an error.
-    auto block = ctx.get_goto_block(label);
-    // This is a hard error: failed to find the goto label.
-    if (!block) {
-      auto msg = "Invalid use of missing label: " + label;
-      auto err =
-          make_error(line(), col(), errors::CompilerError::MissingIdentifier,
-                     std::move(msg));
-      return StatResult::Err(std::move(err));
-    }
-    // Otherwise, append a label constraint: !_ e.g. !i
-    // -> !i won't consume the BB and tells llvm "don't consume this."
-    constraints += "!i";
     constraints.push_back(',');
   }
 
@@ -4296,7 +4315,10 @@ Result<void, errors::EhErrorLocated> ASTTwit::codegen(Llctx &ctx) {
     auto parent = ctx.builder().GetInsertBlock()->getParent();
     assert(parent && "Twit exists outside of function.");
     auto dd = BasicBlock::Create(ctx.ctx(), "asm_fallthrough", parent);
-    auto call = ctx.builder().CreateCallBr(ia, dd, labels, args);
+
+    // Don't cache the result of this; Jumping is mutually exclusive with
+    // outputs (like GCC)
+    ctx.builder().CreateCallBr(ia, dd, labels, args);
 
     // Check whether there's a terminator (unlikely to be one, but who knows).
     auto cur_block = ctx.builder().GetInsertBlock();

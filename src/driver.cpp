@@ -404,6 +404,9 @@ Result<fs::path, EhCompilationError> BinExporter::finalize() && {
   // module. At this time I am unsure whether that is a problem (lol).
   // --but that's something that can be accounted for if a change indicates a
   // problem.
+  //
+  // *** if it encounters any of its own errors it'll print it out.
+  // --I can't really hook into and control this.
   pass.run(m_ir.mod());
   dest.flush();
 

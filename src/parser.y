@@ -362,6 +362,7 @@ statement : simple_statement SEMI {
             /* For GOTO.  
                This has to return ASTLabel */
             auto label = ASTLabel(std::move($1), std::move($3), {loc.begin.line, loc.begin.column});
+            $$ = std::make_unique<ASTLabel>(std::move(label));
           }
           | SEMI { 
             /* The empty statement is a valid statement. */
@@ -666,7 +667,7 @@ g_labels : g_label {
            $$.push_back(std::move($1));
          }
          | g_labels COMMA g_label {
-           $$.push_back(std::move($3));
+           $1.push_back(std::move($3));
            $$ = std::move($1);
          }
          ;

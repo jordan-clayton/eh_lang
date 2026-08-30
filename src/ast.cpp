@@ -689,6 +689,13 @@ void ASTTwit::print_node(size_t depth, std::ostream &out) {
     print_branch_chars(depth + 1, out);
     out << reg << '\n';
   }
+
+  print_branch_chars(depth, out);
+  out << "labels: " << '\n';
+  for (auto &label : m_goto_labels) {
+    print_branch_chars(depth + 1, out);
+    out << label << '\n';
+  }
 }
 
 void ASTTwit::print_node(size_t depth) { print_node(depth, std::cout); }

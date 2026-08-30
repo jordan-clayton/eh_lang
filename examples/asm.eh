@@ -1,6 +1,7 @@
 \ This is taken directly from the following example:
 \ https://wiki.osdev.org/Inline_Assembly#Syntax 
 asm_test_1() {
+  printf("Test 1: Assignment.*n");
   auto a, b;
   a = 10;
   
@@ -19,17 +20,46 @@ asm_test_1() {
   }
 }
 
-\ GOTO/label test: this will not be implemented until
-\ label support actually exists.
-\ This will fail to compile otherwise.
 asm_test_2() {
- ; \ Empty functions won't actually compile unless there's a literal "empty statement."
- \ Per the grammar, a function must have at least one statement.
+  auto a;
+  a = 1;
+  
+  printf("Test 2: Jumping.*n");
+  \ Some of this is liable to get scrubbed away, but this
+  \ is a simple test to tease out errors with the label implementation
+  \ At the moment, these have to be explicit llvm IR syntax
+  
+  \ Twit
+  twit( "movq %0, %%rax*n*t" \ rax <- 1
+        "cmpq $1, %%rax*n*t" \ rax - 1 == 0
+        "jz %{1:l}*n*t"  \ Jump to pass if the above holds.
+        "jmp %{2:l}*n*t"  \ Otherwise goto fail
+        :                   \ No output operands.
+        : "r"(a)            \ Input operands
+        : "rax", "memory", "cc" \ Clobbered registers
+        : "pass", "fail"
+  ); 
+
+  \ This goto should be unreachable.
+  printf("This path should never be taken*n");
+  goto no_jump;
+
+  pass:
+    printf("JUMP SUCCESS!*n"); 
+    goto end;
+  fail:
+    printf("JUMP FAILURE! Test jumped here instead of success.*n"); 
+    goto end;
+  no_jump:
+    printf("JUMP FAILURE! Didn't jump.*n");
+  end:
+    ;
 }
 
 \ Multiple return value test
 asm_test_3() {
   auto a, b, c, d;
+  printf("Test 3: Multiple return values.*n");
   a = 2;
   b = 3;
   \ c = a + b;
@@ -64,6 +94,6 @@ asm_test_3() {
 
 main() {
   asm_test_1();
-  \ asm_test_2();
+  asm_test_2();
   asm_test_3();
 }
