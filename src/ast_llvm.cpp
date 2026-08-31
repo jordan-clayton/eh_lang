@@ -104,6 +104,28 @@ static errors::EhErrorLocated make_error(size_t line, size_t col,
   return errors::EhErrorLocated(std::move(err), line, col);
 }
 
+// This always has to be the base pointer as the starting value.
+static void create_shadow_pointer(Llctx &ctx, const std::string &id,
+                                  LLVMValue *start_val, ExprKind ptr_kind) {
+  auto fn = ctx.builder().GetInsertBlock()->getParent();
+
+  auto tmp = ctx.entry_builder();
+  auto alloca = tmp.CreateAlloca(ctx.ptr_type(), nullptr, id);
+
+  // Emit a store instruction to set the variable.
+  auto store = tmp.CreateStore(start_val, alloca);
+
+  // Update the location of the last known insertion.
+  ctx.set_last_entry_inst(store);
+
+  auto inner_name = alloca->getName().str();
+  // Add the id to the shadow record.
+  ctx.add_shadow(id, inner_name, ptr_kind);
+
+  // Create a local mapping to make looking up easier.
+  ctx.add_auto(inner_name, inner_name, inner_name, alloca, ptr_kind, 0, 0);
+}
+
 // TODO: function to branch on Target architecture + OS to get the
 // size of the libc "int" datatype.
 // I don't want to bring in clang::TargetInfo if it's not all that necessary.
@@ -162,6 +184,19 @@ static std::pair<Value *, ExprKind> lookup_addr(Llctx &ctx,
         kind = ExprKind::Pointer;
 
       return {var, kind};
+    }
+  }
+
+  // Shadowed pointers.
+  // -> these are expected to also have a kind.
+  {
+    if (ctx.is_shadowed(name)) {
+      // If this segfaults, something is wrong.
+      auto sh_name = *ctx.get_shadow_name(name);
+      auto var = ctx.get_auto(sh_name);
+      // Var has to be non-null, otherwise there's an implementation problem.
+      assert(var && "Null shadow pointer.");
+      return {var, *ctx.get_auto_kind(sh_name)};
     }
   }
 
@@ -343,6 +378,9 @@ prep_fn_argv(const std::vector<Value *> &args, Llctx &ctx) {
   assert(fn && "Argument prep: Function call exists outside of a function.");
   auto word_type = ctx.word_type();
   auto argc = ConstantInt::get(word_type, args.size());
+  // These get inserted at the very top of the function
+  // and shouldn't ever be shadowed (not that they can by the grammar.)
+  //
   // Create an alloca for argv
   auto tmp = IRBuilder<>(&(fn->getEntryBlock()), fn->getEntryBlock().begin());
 
@@ -499,6 +537,7 @@ binop_assignment(ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx) {
     std::string id{node.name()};
     eh_mangle::mangle_name(id);
 
+    // This is expected to handle shadowing.
     auto pair = lookup_addr(ctx, id);
     // At some point these are expected to be transformed into proper
     // warning-to-exit functions.
@@ -521,33 +560,74 @@ binop_assignment(ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx) {
       return ExprResult::Err(std::move(err));
     }
 
-    // NOTE: for now, pointer hasn't been separated from Arrays.
-    // When that is true, change the assertion.
-    // BytePointer and (Array) Pointer are static alloca, and can't be
-    // re-assigned. This -is- a deviation from what I assume the semantics were
-    // when it came to Arrays and strings.
-    //
-    // I assume Eh (like B) let you re-assign stack-variable addresses without
-    // fussing. When ExprKind::Pointer is separated from Arrays, pointer
-    // variables and pointer promotion will be allowed.
+    // NOTE: I assume Eh (like B) let you re-assign stack-variable addresses
+    // without fussing.
+    // To support the ability to make very poor decisions, this
+    // will just clobber the stack pointer via the symbol table.
+    // -> for externs, this means a local copy will be recorded
+    //    and will shadow the global address.
 
-    // For now, treat as error.
     if (pair.second == ExprKind::Pointer) {
-      auto msg = std::string{"Cannot assign to local array identifier: "} +
-                 node.name();
-      auto err =
-          make_error(node.line(), node.col(),
-                     errors::CompilerError::IllegalAssignment, std::move(msg));
-      return ExprResult::Err(std::move(err));
+      auto r_try_eval = rhs.codegen(ctx);
+      if (r_try_eval.is_err())
+        return r_try_eval;
+      auto r_eval = std::move(r_try_eval).unwrap();
+      auto rhs = cast_to_ptr(r_eval.val, r_eval.kind, ctx);
+
+      Value *ptr;
+      if (!ctx.is_shadowed(id)) {
+        create_shadow_pointer(ctx, id, pair.first, ExprKind::Pointer);
+        // Get the address of the new shadow pointer.
+        auto new_addr = lookup_addr(ctx, id);
+        assert(new_addr.first && "Missing base shadow pointer.");
+        assert(is_pointer(new_addr.second) &&
+               "ExprKind not recorded in shadow pointer creation.");
+        ptr = new_addr.first;
+      } else {
+        // Store in the shadow pointer -> which is expected
+        // to be returned by lookup_addr.
+        ptr = pair.first;
+      }
+
+      ctx.builder().CreateStore(rhs, ptr);
+
+      // Return the value of the rhs.
+      LLVMExprCodegen ret;
+      ret.kind = ExprKind::Pointer;
+      ret.val = rhs;
+      return ExprResult::Ok(ret);
     }
 
     if (pair.second == ExprKind::BytePointer) {
-      auto msg = std::string{"Cannot assign to local string identifier: "} +
-                 node.name();
-      auto err =
-          make_error(node.line(), node.col(),
-                     errors::CompilerError::IllegalAssignment, std::move(msg));
-      return ExprResult::Err(std::move(err));
+      auto r_try_eval = rhs.codegen(ctx);
+      if (r_try_eval.is_err())
+        return r_try_eval;
+      auto r_eval = std::move(r_try_eval).unwrap();
+      auto rhs = cast_to_ptr(r_eval.val, r_eval.kind, ctx);
+
+      Value *ptr;
+      if (!ctx.is_shadowed(id)) {
+        // If there's no shadow pointer created yet, create one with the new
+        // value -> this will create a store of the base pointer.
+        create_shadow_pointer(ctx, id, pair.first, ExprKind::BytePointer);
+        // Get the address of the new shadow pointer.
+        auto new_addr = lookup_addr(ctx, id);
+        assert(new_addr.first && "Missing base shadow pointer.");
+        assert(is_pointer(new_addr.second) &&
+               "ExprKind not recorded in shadow pointer creation.");
+        ptr = new_addr.first;
+      } else {
+        ptr = pair.first;
+      }
+      // Store in the shadow pointer -> which is expected
+      // to be returned by lookup_addr.
+      ctx.builder().CreateStore(rhs, ptr);
+
+      // Return the value of the rhs.
+      LLVMExprCodegen ret;
+      ret.kind = ExprKind::BytePointer;
+      ret.val = rhs;
+      return ExprResult::Ok(ret);
     }
 
     // Foreign is assumed to be of type "word".
@@ -647,6 +727,8 @@ binop_aug_assign(Binop op, ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx) {
     // It can't be a pointer (right now).
     // When pointer tracking is introduced (and separated from arrays)
     // this can be a bit less strict.
+    // TODO: Refactor this once shadowing machinery (and pointer-promoition)
+    // are implemented.
     if (!(pair.second == ExprKind::Word || pair.second == ExprKind::Foreign)) {
       auto msg = std::string("Cannot assign to invalid lvalue reference: ") +
                  node.name();
@@ -1203,7 +1285,7 @@ binop_expr(Binop op, ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx) {
     // --> i.e. you can't have a byte-stride.
     ret.kind = ptr.kind;
     ret.val = ctx.builder().CreateInBoundsGEP(word_type, ptr_expr.first,
-                                              ptr_expr.second);
+                                              {ptr_expr.second});
     return ExprResult::Ok(ret);
   }
   case Binop::Minus: {
@@ -1251,7 +1333,7 @@ binop_expr(Binop op, ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx) {
     // See above re: no byte-stride
     ret.kind = ptr.kind;
     ret.val = ctx.builder().CreateInBoundsGEP(word_type, ptr_expr.first,
-                                              ptr_expr.second);
+                                              {ptr_expr.second});
 
     // If we have to negate the result:
     // e.g. expr = idx - ptr;
@@ -1896,15 +1978,12 @@ ASTVariableExpr::codegen(Llctx &ctx) {
   switch (pair.second) {
   case ExprKind::Word: {
     // Create a word load.
-    auto ptr_size = ctx.mod().getDataLayout().getPointerSizeInBits();
-    auto type = Type::getIntNTy(ctx.ctx(), ptr_size);
-    ret.val = ctx.builder().CreateLoad(type, pair.first);
+    ret.val = ctx.builder().CreateLoad(ctx.word_type(), pair.first);
     break;
   }
   case ExprKind::Byte: {
     // Create a byte load.
-    auto type = ctx.byte_type();
-    ret.val = ctx.builder().CreateLoad(type, pair.first);
+    ret.val = ctx.builder().CreateLoad(ctx.byte_type(), pair.first);
     break;
   }
   case ExprKind::Unknown: {
@@ -1922,7 +2001,12 @@ ASTVariableExpr::codegen(Llctx &ctx) {
     // is -assumed- to be a word, but is only evaluated
     // as such in an rvalue context.
     {
-      ret.val = pair.first;
+      if (ctx.is_shadowed(id)) {
+        // Shadowed pointers are an alloca and need to be loaded.
+        ret.val = ctx.builder().CreateLoad(ctx.ptr_type(), pair.first);
+      } else {
+        ret.val = pair.first;
+      }
       break;
     }
   }
@@ -2062,7 +2146,13 @@ ASTUnaryop::codegen(Llctx &ctx) {
         return ExprResult::Err(std::move(err));
       }
 
-      ret.val = addr.first;
+      // Check for shadowing
+      // If the variable is shadowed, a load needs to be performed.
+      if (ctx.is_shadowed(id)) {
+        ret.val = ctx.builder().CreateLoad(ctx.ptr_type(), addr.first);
+      } else {
+        ret.val = addr.first;
+      }
 
     } else if (type == ASTType::ASTWordDeref) {
       auto &node = *static_cast<ASTWordDeref *>(m_expr.get());
@@ -2125,8 +2215,9 @@ ASTUnaryop::codegen(Llctx &ctx) {
                      errors::CompilerError::MissingIdentifier, std::move(msg));
       return ExprResult::Err(std::move(err));
     }
-    // The rest are pointers.
     default: {
+      // Check first for shadowing.
+
       // Cast to a pointer.
       auto val = ctx.builder().CreatePtrToInt(expr.val, word_type);
       // Negate
@@ -2314,9 +2405,9 @@ Result<Value *, errors::EhErrorLocated> ASTWordDeref::address(Llctx &ctx) {
   if (lhs_has_ptr && rhs_has_ptr) {
     addr = ctx.builder().CreateAdd(lhs.val, rhs.val);
   } else if (!lhs_has_ptr && rhs_has_ptr) {
-    addr = ctx.builder().CreateInBoundsGEP(type, rhs.val, lhs.val);
+    addr = ctx.builder().CreateInBoundsGEP(type, rhs.val, {lhs.val});
   } else if (lhs_has_ptr && !rhs_has_ptr) {
-    addr = ctx.builder().CreateInBoundsGEP(type, lhs.val, rhs.val);
+    addr = ctx.builder().CreateInBoundsGEP(type, lhs.val, {rhs.val});
   } else {
     // NOTE: this behavior does need to be documented.
     // For cases where a pointer is stored in a word array, it's
@@ -2332,7 +2423,7 @@ Result<Value *, errors::EhErrorLocated> ASTWordDeref::address(Llctx &ctx) {
     // *** Pointer casts can -help- with this, but if
     //     -both- are pointers, then it's UB.
     auto ptr = cast_to_ptr(lhs.val, lhs.kind, ctx);
-    addr = ctx.builder().CreateInBoundsGEP(type, ptr, rhs.val);
+    addr = ctx.builder().CreateInBoundsGEP(type, ptr, {rhs.val});
   }
 
   return AddrResult::Ok(addr);
@@ -2459,9 +2550,9 @@ Result<Value *, errors::EhErrorLocated> ASTStringDeref::address(Llctx &ctx) {
   if (lhs_has_ptr && rhs_has_ptr) {
     addr = ctx.builder().CreateAdd(lhs.val, rhs.val);
   } else if (!lhs_has_ptr && rhs_has_ptr) {
-    addr = ctx.builder().CreateInBoundsGEP(type, rhs.val, lhs.val);
+    addr = ctx.builder().CreateInBoundsGEP(type, rhs.val, {lhs.val});
   } else if (lhs_has_ptr && !rhs_has_ptr) {
-    addr = ctx.builder().CreateInBoundsGEP(type, lhs.val, rhs.val);
+    addr = ctx.builder().CreateInBoundsGEP(type, lhs.val, {rhs.val});
   } else {
     // NOTE: this behavior does need to be documented.
     // For cases where a pointer is stored in a word array, it's
@@ -2477,7 +2568,7 @@ Result<Value *, errors::EhErrorLocated> ASTStringDeref::address(Llctx &ctx) {
     // *** Pointer casts can -help- with this, but if
     //     -both- are pointers, then it's UB.
     auto ptr = cast_to_ptr(lhs.val, lhs.kind, ctx);
-    addr = ctx.builder().CreateInBoundsGEP(type, ptr, rhs.val);
+    addr = ctx.builder().CreateInBoundsGEP(type, ptr, {rhs.val});
   }
 
   return AddrResult::Ok(addr);
@@ -2595,13 +2686,35 @@ ASTPreIncDec::codegen(Llctx &ctx) {
   case ExprKind::Pointer:
   case ExprKind::BytePointer: {
     auto pre_incr = ConstantInt::get(type, diff, true, false);
-    ret.val = ctx.builder().CreateInBoundsGEP(type, lookup.first, pre_incr);
 
     // Store in the Llctx, but don't create a store instruction.
     // If the original array wasn't stored elsewhere, then the first element can
     // no longer be accessed.
     // Similarly, incrementing out of bounds is UB.
-    ctx.clobber_stack_pointer(id, ret.val);
+    // NOTE: if these -do- happen to clobber a global scope variable,
+    //     it -should- create a shadow local variable that only exists for the
+    //     life of the function.
+
+    Value *ptr;
+    if (!ctx.is_shadowed(id)) {
+      create_shadow_pointer(ctx, id, lookup.first, lookup.second);
+      // Get the new shadowed pointer.
+      auto new_addr = lookup_addr(ctx, id);
+      assert(new_addr.first && "Missing base shadow pointer.");
+      assert(is_pointer(new_addr.second) &&
+             "ExprKind not recorded in shadow pointer creation.");
+      // Set the base pointer to the updated address.
+      ptr = new_addr.first;
+    } else {
+      ptr = lookup.first;
+    }
+
+    // Load the shadow pointer:
+    auto addr = ctx.builder().CreateLoad(ctx.ptr_type(), ptr);
+    // Increment it
+    ret.val = ctx.builder().CreateInBoundsGEP(type, addr, {pre_incr});
+    // Create a store instruction.
+    ctx.builder().CreateStore(ret.val, ptr);
     break;
   }
 
@@ -2627,8 +2740,6 @@ ASTPreIncDec::codegen(Llctx &ctx) {
   return ExprResult::Ok(ret);
 }
 
-// TODO: look into factoring out the logic for the above function into a utility
-// method.
 Result<LLVMExprCodegen, errors::EhErrorLocated>
 ASTPostIncDec::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
@@ -2728,11 +2839,34 @@ ASTPostIncDec::codegen(Llctx &ctx) {
   case ExprKind::BytePointer: {
     auto post_incr = ConstantInt::get(type, diff, true, false);
 
-    // Perform the increment/decrement.
-    ret.val = ctx.builder().CreateInBoundsGEP(type, lookup.first, post_incr);
-    ctx.clobber_stack_pointer(id, ret.val);
-    // Return the previous address;
-    ret.val = lookup.first;
+    // NOTE: if these -do- happen to clobber a global scope variable,
+    //     it -should- create a shadow local variable that only exists for the
+    //     life of the function.
+    Value *ptr;
+    if (!ctx.is_shadowed(id)) {
+      // If a shadow pointer hasn't already been created,
+      // Make one from the base pointer and store the address.
+      create_shadow_pointer(ctx, id, lookup.first, lookup.second);
+      // Get the new shadowed pointer.
+      auto new_addr = lookup_addr(ctx, id);
+      assert(new_addr.first && "Missing base shadow pointer.");
+      assert(is_pointer(new_addr.second) &&
+             "ExprKind not recorded in shadow pointer creation.");
+      // Set the base pointer to the updated address.
+      ptr = new_addr.first;
+    } else {
+      ptr = lookup.first;
+    }
+    // Then, use the shadow pointer.
+    // Load the pointer:
+    auto addr = ctx.builder().CreateLoad(ctx.ptr_type(), ptr);
+    // Increment it
+    ret.val = ctx.builder().CreateInBoundsGEP(type, addr, {post_incr});
+    // Create a store instruction.
+    ctx.builder().CreateStore(ret.val, ptr);
+    // Return the previous address.
+    ret.val = addr;
+
     break;
   }
 
@@ -3102,22 +3236,15 @@ Result<void, errors::EhErrorLocated> ASTExtern::codegen(Llctx &ctx) {
 
 Result<void, errors::EhErrorLocated> ASTScalarVariable::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
-  // Create an alloca for a "word" at the beginning of the function block.
-  // get the parent (function).
-  auto fn = ctx.builder().GetInsertBlock()->getParent();
   // Declarations are separate from initialization, so just create the
   // entry-block alloca.
 
-  // It would be lovely to just cop CreateEntryBlockAlloca from
-  // Kaleidoscope, but the alloca need to be handled differently for each.
+  // Create a temporary builder at the last known insertion point.
+  // This asserts that this is being called in a function.
+  auto tmp = ctx.entry_builder();
 
-  // Create a temporary builder pointing to the top of the function
-  auto tmp = IRBuilder<>(&(fn->getEntryBlock()), fn->getEntryBlock().begin());
-
-  // Get the target's "word" size.
-  auto ptr_size = ctx.mod().getDataLayout().getPointerSizeInBits();
   // Get the LLVM repr for said word.
-  auto type = Type::getIntNTy(ctx.ctx(), ptr_size);
+  auto type = ctx.word_type();
 
   // Mangle the identifier name to prevent any weird collisions -> and to just
   // keep everything consistent for lookups.
@@ -3126,6 +3253,8 @@ Result<void, errors::EhErrorLocated> ASTScalarVariable::codegen(Llctx &ctx) {
 
   // Create the temp alloca.
   auto alloca = tmp.CreateAlloca(type, nullptr, id);
+  // Update the most recent Instruction.
+  ctx.set_last_entry_inst(alloca);
 
   // Emit the debug declaration (if there's a debug ctx).
   // ** These are words, so their internal debug representation is non-pointer.
@@ -3141,19 +3270,12 @@ Result<void, errors::EhErrorLocated> ASTScalarVariable::codegen(Llctx &ctx) {
 
 Result<void, errors::EhErrorLocated> ASTArrayVariable::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
-  // Create an alloca for an array of words  at the beginning of the
-  // function block. get the parent (function).
-  auto fn = ctx.builder().GetInsertBlock()->getParent();
-
-  auto tmp = IRBuilder<>(&(fn->getEntryBlock()), fn->getEntryBlock().begin());
-
-  // Get the target's "word" size.
-  auto ptr_size = ctx.mod().getDataLayout().getPointerSizeInBits();
-  // Get the LLVM repr for said word.
-  auto type = Type::getIntNTy(ctx.ctx(), ptr_size);
+  // Create a temporary builder at the last known insertion point.
+  // This asserts that this is being called in a function.
+  auto tmp = ctx.entry_builder();
 
   // Create the array type -> the size is allocated m_size + 1
-  auto arr_type = ArrayType::get(type, m_size + 1);
+  auto arr_type = ArrayType::get(ctx.word_type(), m_size + 1);
 
   // Mangle the identifier name to prevent any weird collisions -> and to just
   // keep everything consistent for lookups.
@@ -3162,6 +3284,7 @@ Result<void, errors::EhErrorLocated> ASTArrayVariable::codegen(Llctx &ctx) {
 
   // Create the temp alloca.
   auto alloca = tmp.CreateAlloca(arr_type, nullptr, id);
+  ctx.set_last_entry_inst(alloca);
 
   // Emit the debug declaration (if there's a debug ctx).
   // ** These are arrays, so their internal debug representation is pointer.
@@ -3177,11 +3300,10 @@ Result<void, errors::EhErrorLocated> ASTArrayVariable::codegen(Llctx &ctx) {
 
 Result<void, errors::EhErrorLocated> ASTStringVariable::codegen(Llctx &ctx) {
   ctx.debug_emit_location(get_location());
-  // To my knowledge, llvm uses i8* for its strings, so this
-  // will effectively be an i8 array.
+  // Create a temporary builder at the last known insertion point.
+  // This asserts that this is being called in a function.
+  auto tmp = ctx.entry_builder();
 
-  auto fn = ctx.builder().GetInsertBlock()->getParent();
-  auto tmp = IRBuilder<>(&(fn->getEntryBlock()), fn->getEntryBlock().begin());
   auto type = ctx.byte_type();
   auto arr_type = ArrayType::get(type, m_size + 1);
 
@@ -3202,7 +3324,12 @@ Result<void, errors::EhErrorLocated> ASTStringVariable::codegen(Llctx &ctx) {
   // // Get the LLVM repr for said word.
   auto size_type = Type::getIntNTy(ctx.ctx(), ptr_size);
   auto size = ConstantInt::get(size_type, m_size + 1);
-  tmp.CreateMemSet(alloca, ConstantInt::get(type, 0), size, MaybeAlign(1));
+
+  auto set =
+      tmp.CreateMemSet(alloca, ConstantInt::get(type, 0), size, MaybeAlign(1));
+
+  // Update the context's last insertion point to follow initialization.
+  ctx.set_last_entry_inst(set);
 
   // Emit the debug declaration (if there's a debug ctx).
   // ** These are strings, so their internal debug representation is pointer.

@@ -13,6 +13,7 @@ select
 fib
 asm
 casting
+incdec
 *_debug
 test_*
 

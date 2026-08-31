@@ -74,6 +74,7 @@ using LLVMPointerType = llvm::PointerType;
 using LLVMDISubprogram = llvm::DISubprogram;
 using LLVMDIGve = llvm::DIGlobalVariableExpression;
 using LLVMStringRef = llvm::StringRef;
+using LLVMInstruction = llvm::Instruction;
 
 // Loop context pair-struct for (next, break) statements.
 struct LoopContext {
@@ -219,6 +220,9 @@ class LlvmCodegenCtx {
   LLVMType *m_ptr_type;
   LLVMType *m_byte_type;
 
+  // INSERTION
+  LLVMInstruction *m_last_entry;
+
   // GLOBAL:
   std::unordered_map<std::string, LLVMValue *> m_named_extern{};
   std::unordered_map<std::string, ExprKind> m_extern_kind{};
@@ -247,6 +251,13 @@ class LlvmCodegenCtx {
   // auto array or string, this is swapped to LLVMValue*
   std::unordered_map<std::string, LLVMValue *> m_named_auto{};
   std::unordered_map<std::string, ExprKind> m_auto_kind{};
+
+  // CLOBBERS:
+  // To be able to emulate bad decisions like: arr++ and such,
+  // a shadow alloca needs to be created in case of uses like:
+  // while ( *(arr++)) or while (*(str++))
+  // (the latter is highly discouraged, since it advances by word.)
+  std::unordered_map<std::string, std::string> m_shadowed{};
 
   // EXTERN VISIBILITY:
   // -> this -may- just be able to be a hashset.
@@ -311,6 +322,21 @@ public:
   auto ptr_type() -> LLVMType * { return m_ptr_type; }
   auto byte_type() -> LLVMType * { return m_byte_type; }
   auto size_opt() const & -> const SizeOpt & { return m_size_opt; }
+
+  auto last_entry_inst() -> LLVMInstruction * { return m_last_entry; }
+  void set_last_entry_inst(LLVMInstruction *inst) { m_last_entry = inst; }
+  auto entry_builder() -> LLVMBuilder {
+    auto fn = m_builder->GetInsertBlock()->getParent();
+    assert(fn && "Attempting to declare variable without a function.");
+    // If there is no "last entry point"
+    // Start from the beginning of the function.
+    if (!m_last_entry) {
+      return LLVMBuilder(&(fn->getEntryBlock()), fn->getEntryBlock().begin());
+    }
+    // Otherwise, get the last known alloca.
+    return LLVMBuilder(&(fn->getEntryBlock()),
+                       std::next(m_last_entry->getIterator()));
+  }
 
   void finalize_debug() {
     assert(m_debug_ctx &&
@@ -395,13 +421,25 @@ public:
                 const std::string &fallback_name, LLVMAllocaInst *var,
                 ExprKind kind, size_t line, size_t col);
 
-  // It's legal, (but not advised) to increment/decrement stack pointer
-  // variables. This function just updates the local autovars' value.
-  void clobber_stack_pointer(const std::string &mangled, LLVMValue *new_addr) {
-    assert(m_named_auto[mangled] &&
-           "Clobbering identifier that doesn't exist in symbol table.");
+  // The alloca for this has to be done before calling this function.
+  void add_shadow(const std::string &mangled, const std::string &new_name,
+                  ExprKind kind) {
+    m_shadowed[mangled] = new_name;
+    m_auto_kind[mangled] = kind;
+  }
 
-    m_named_auto[mangled] = new_addr;
+  // This may continue to be helpful.
+  bool is_shadowed(const std::string &mangled) {
+    if (m_shadowed.find(mangled) != m_shadowed.end())
+      return true;
+    return false;
+  }
+
+  std::string *get_shadow_name(const std::string &mangled) {
+    auto it = m_shadowed.find(mangled);
+    if (it != m_shadowed.end())
+      return &(it->second);
+    return nullptr;
   }
 
   // "type" information for externs is known, except for
@@ -583,6 +621,8 @@ public:
   void clear_autovars() {
     m_named_auto.clear();
     m_auto_kind.clear();
+    m_shadowed.clear();
+    m_last_entry = nullptr;
   }
 
   void clear_extern_visibility() { m_visible_extern.clear(); }
