@@ -1,14 +1,19 @@
 # TODO:
 ## Pointer tracking (LlvmCodegenCtx):
-- Separate pointer/array into separate types
+- ** Introduce a "promoted" or similar.
+  - Leave Pointer/BytePointer; there's machinery to handle
+    arithmetic on autovar arrays.
+  - Promoted is clearer.
 - Implement a context stack for branching to detect
   pointer promotion
-
 - Modify assignments to update internal table kind where appropriate
   (vs pointer promotion/branching)
 
 
 ## Clean up main:
+- **Implement a Compiler class to encapsulate the computation**
+  - Update the following below and move the logic into
+    methods.
 ### REQUIRES: Drivers and Contexts
 - Change signature of process file to return the result monad
  - Extract the output file path from the result on happy path
@@ -17,11 +22,7 @@
  - (EhCompilationError can be constructed with or without location data)
 - Refactor the temp directory/extension stuff/compiler loop
   to reduce code -and state- duplication (output file paths coherence is error-prone)
-- Move driver code out of main and into a separate file
-- Easiest would most likely be driver.hpp
- - A driver class to run the entire compiler would
-   allow access to a cached temporary file path
- - *** heavily consider this pls.
+- Move driver code out of main and into a separate file or Compiler class
 - Factor out the sifting of compilation vs linking units to CompilerContext
 - Expose a flag in CompilerContext to compile single-threaded only
 - Parallelize the compilation loop for multi-threaded compilation
@@ -44,6 +45,8 @@
 ### REQUIRES: all of the above TODO's completed.
 - Move files into appropriate subdirectory modules:
  - e.g. ast, errors, etc.
+ - OR: separate include and src directories.
+ - (it's the crusty makefile that's motivating my procrastination, here)
 
 - Rename files like ast_* into whatever * is once moved into modules
 - Fix #includes to include from the module path
