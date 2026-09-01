@@ -76,3 +76,35 @@ public:
   void *try_unwrap() { return nullptr; }
   E *try_err() { return std::get_if<E>(m_result); }
 };
+
+template <typename T> class Result<T, void> {
+  std::variant<T, std::monostate> m_result;
+  Result(T t) : m_result{std::move(t)} {}
+  Result(std::monostate) : m_result{} {}
+
+public:
+  Result() = delete;
+  // These have to take in the objects and consume them
+  // to avoid accidental copy construction.
+  // ** The Result monad takes ownership of its data anyway, so
+  //    this has implicit move semantics.
+  static Result Ok(T t) { return Result(std::move(t)); }
+  static Result Err() { return Result(std::monostate{}); }
+  bool is_ok() { return std::holds_alternative<T>(m_result); }
+  bool is_err() { return m_result.index() == 1; }
+
+  // These throw exceptions/crash if m_result isn't the correct type.
+  // i.e. check before unwrapping.
+  // Unwrapping consumes the result.
+  void unwrap() & = delete;
+  T unwrap() && { return std::move(std::get<T>(m_result)); }
+  void err() & = delete;
+  void err() && { assert(is_err() && "Unwrapped err when was ok."); }
+
+  // These will not throw and instead return nullptr.
+  // These also do not consume the result.
+  //
+  // This kinda breaks the interface a little bit.
+  T *try_unwrap() { return std::get_if<T>(m_result); }
+  void *try_err() { return nullptr; }
+};

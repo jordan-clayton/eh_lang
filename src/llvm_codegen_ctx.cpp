@@ -96,8 +96,10 @@ void LlvmCodegenCtx::add_goto_label(const std::string &label_name,
   m_named_bbs[label_name] = block;
 }
 
-LlvmCodegenCtx::LlvmCodegenCtx(fs::path file_path, bool debug, SizeOpt size_opt)
-    : m_file_path{std::move(file_path)}, m_size_opt{size_opt} {
+LlvmCodegenCtx::LlvmCodegenCtx(fs::path file_path, bool debug,
+                               bool emit_warnings, SizeOpt size_opt)
+    : m_file_path{std::move(file_path)}, m_emit_warnings{emit_warnings},
+      m_size_opt{size_opt} {
 
   m_ctx = std::make_unique<LLVMCtx>();
   m_module = std::make_unique<LLVMMod>(m_file_path.string(), *m_ctx);
@@ -107,9 +109,13 @@ LlvmCodegenCtx::LlvmCodegenCtx(fs::path file_path, bool debug, SizeOpt size_opt)
   auto &triple = llvm_init::get_target_triple();
   auto &target = llvm_init::get_target();
   TargetOptions opt;
+
   // TODO: return to this once it's clear what these mean, lol.
   // --> these should probably be something stored in the CompilerContext and
   //     modified by tack-args.
+  // --> Since LLVM can target different target-triples, this
+  //     compiler should also allow that.
+
   auto cpu = "generic";
   auto features = "";
 
@@ -224,11 +230,15 @@ DIGlobalVariableExpression *LlvmCodegenCtx::debug_declare_foreign_var(
 
 void LlvmCodegenCtx::emit_warning(size_t line, size_t col,
                                   const std::string &message) {
+  if (!m_emit_warnings) // Skip warning if warnings are turned off.
+    return;
   // Qualify the name here to avoid collisions with the class method,
   // (or change the class method name).
   errors::emit_warning(m_file_path.filename().string(), line, col, message);
 }
 
 void LlvmCodegenCtx::emit_warning(const std::string &message) {
+  if (!m_emit_warnings)
+    return;
   errors::emit_warning(m_file_path.filename().string(), message);
 }

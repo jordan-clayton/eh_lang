@@ -173,6 +173,8 @@ void ParserDriver::set_semantic_error(size_t line, size_t col,
 // so prefer using this delegate method.
 void ParserDriver::emit_parse_warning(size_t line, size_t col,
                                       const std::string &message) const {
+  if (!m_emit_warnings)
+    return;
   emit_warning(m_file_path.filename().string(), line, col, message);
 }
 
@@ -303,23 +305,7 @@ Result<LlvmIr, EhCompilationError> LlvmOptimizerDriver::optimize() && {
   }
 
     // NOTE: OptimizationLevel Os/Oz have been removed as of llvm23
-    // --I am annoyed by this, but the reasoning is well justified and I assume
-    //   this will be explicitly documented at the point of stable release.
-    //
-    // --Size is now expected to be done at the function level:
-    //   fn -> addFnAttr(Attribute::OptimizeForSize) roughly Os
-    //   fn -> addFnAttr(Attribute::MinSize) roughly Oz
-    //
-    // --Older versions of llvm (17-22) will still have Os/Oz, but
-    //   might as well lay the groundwork in place to migrate this.
-    //
-    //
-    // ** I have yet to decide whether I want to retain OptLevel::Os/Oz;
-    //    or adopt the explicit size flags minsize/optsize per:
-    //    https://github.com/llvm/llvm-project/pull/191363
-    //
-    // ** for now, these are just going to set the speed to O2, like Os/Oz
-    //    already do.
+    //  - For now, these will remain because they're familiar.
   case OptLevel::S: {
     mpm = pb.buildPerModuleDefaultPipeline(OptimizationLevel::O2);
     break;

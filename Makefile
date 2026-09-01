@@ -5,7 +5,7 @@ STDLIB=stdlib
 TMP=$(STDLIB)/tmp
 EXAMPLES=examples
 # NOTE: remove -Wfatalerrors once compilation errors are stamped out
-CFLAGS=-Wall -Wextra -Wfatal-errors -Wpedantic -Wpessimizing-move -Wredundant-move -Wno-unknown-warning-option
+CFLAGS=-Wall -Wextra -Wfatal-errors -Wpedantic -Wpessimizing-move -Wredundant-move
 # Remember to remove -g when finished debugging
 CFLAGS+=-g
 # TODO: remove -g and -fsanitize upon release
@@ -102,22 +102,24 @@ stdlib: ehlang $(TMP)
 # EXAMPLES
 # These all call IO stuff, 
 # so they'll require to link with STDLIB/libeh.a
-# I -think- these shouldn't actually be phony, but I'm not sure.
+# -nostdlib will turn off linking with libeh && libffi by default
+# The flags are tacked on so that examples will still work.
+
 .PHONY: hello
 hello: ehlang stdlib
-	$(BUILD)/ehlang -o hello -g	$(EXAMPLES)/hello.eh $(STDLIB)/libeh.a
+	$(BUILD)/ehlang -o hello -nostdlib -g	$(EXAMPLES)/hello.eh $(STDLIB)/libeh.a -lffi
 
 .PHONY: matrix
 matrix: ehlang stdlib
-	$(BUILD)/ehlang -o matrix -g $(EXAMPLES)/matrix.eh $(STDLIB)/libeh.a
+	$(BUILD)/ehlang -o matrix -nostdlib -g $(EXAMPLES)/matrix.eh $(STDLIB)/libeh.a -lffi
 
 .PHONY: select 
 select: ehlang stdlib
-	$(BUILD)/ehlang -o select -g $(EXAMPLES)/select.eh $(STDLIB)/libeh.a
+	$(BUILD)/ehlang -o select -nostdlib -g $(EXAMPLES)/select.eh $(STDLIB)/libeh.a -lffi
 
 .PHONY:fib 
 fib:ehlang stdlib
-	$(BUILD)/ehlang -o fib -g $(EXAMPLES)/fib.eh $(STDLIB)/libeh.a
+	$(BUILD)/ehlang -o fib -nostdlib -g $(EXAMPLES)/fib.eh $(STDLIB)/libeh.a -lffi
 
 .PHONY: run_hello
 run_hello: hello 

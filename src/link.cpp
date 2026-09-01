@@ -2,7 +2,10 @@
 
 static const char *proc = "cc";
 static const char *tack_o = "-o";
-static const char *tack_ffi = "-lffi";
+// NOTE: if this compiler ever ends up compiling for environments without libc +
+// libffi, this constant will have to be updated to separate the two. For now,
+// it's fine.
+static const char *tack_std = "-leh -lffi";
 // Since a host's CC is assumed to be capable of -compiling- additional programs
 // that aren't in Eh, this argument needs to be tacked on if a user wants
 // debugging symbols for all source files.
@@ -69,16 +72,19 @@ int link_program(CompilerContext const &ctx,
     cmd << escape_quotes(object_files[i]);
   }
 
-  // Since libeh.a currently relies on libffi for a small subset of functions
-  // it needs to have -lffi tacked onto cmd.
-  cmd << tack_ffi;
-
   // Append the remaining tack-args to the cmd string.
   for (auto arg : ctx.tack_args()) {
     cmd << escape_quotes(arg);
   }
 
+  // Since libeh.a currently relies on libffi for a small subset of functions
+  // it needs to have -lffi tacked onto cmd with the stdlib.
+  // -> these have to be appended last.
+  if (!ctx.no_std())
+    cmd << tack_std;
+
   auto cmd_str = cmd.str();
+
   // I'm not sure whether the null byte is needed here, or if str.data() is fine
   cmd_str.push_back('\0');
 
@@ -102,7 +108,6 @@ int link_program(CompilerContext const &ctx,
 }
 // POSIX
 #else
-#include <cstring>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -110,7 +115,6 @@ int link_program(CompilerContext const &ctx,
 
 extern char **environ;
 
-// TODO: this needs to handle arbitrary tack-args.
 int link_program(CompilerContext const &ctx,
                  const std::vector<fs::path> &object_files) {
 
@@ -154,7 +158,10 @@ int link_program(CompilerContext const &ctx,
   // Nothing else does, at the moment,
   // and if that's the case (and Ehprintf) get implemented in Eh (or C without
   // libffi). then this can get removed.
-  argv.push_back(const_cast<char *>(tack_ffi));
+  // --> If not linking with the stdlib, there's no reason to
+  //     also link with libffi.
+  if (!ctx.no_std())
+    argv.push_back(const_cast<char *>(tack_std));
 
   // Append the remaining tack args to the cmd buffer.
   for (auto &arg : tack_args) {

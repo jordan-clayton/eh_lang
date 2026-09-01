@@ -236,6 +236,7 @@ public:
   ASTCast() = delete;
   ASTCast(std::unique_ptr<ASTExpr> expr, CastType cast, SourceLocation loc)
       : ASTExpr{ASTType::ASTCast, loc}, m_type{cast}, m_expr{std::move(expr)} {}
+  auto cast_type() const & -> const CastType & { return m_type; }
   void print_node(size_t depth) override;
   void print_node(size_t depth, std::ostream &) override;
   Result<LLVMExprCodegen, errors::EhErrorLocated>

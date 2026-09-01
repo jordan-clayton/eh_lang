@@ -53,28 +53,24 @@
 //    in a separate commit--they should all have the appropriate dead-block.
 // ** Example programs all have control flow that can be used to fuzz-test the
 // invariant.
+
+// TODO: pointer-tracking/promotion (see llvm_codegen_ctx):
+// -Fix promoted-pointer GEP issue:
+//  -Stale state -> try removing the additional cast_to_ptr at the GEP
+//   calculation site for ::address methods.
+//  -The problem was most likely Promoted-pointers not being cast to ptr in
+//   binops, but it needs some cleaning up.
 //
-//
-// TODO: refactor the signature to return Result<LLVMExprCodegen,
-// EhErrorLocated> for exprs.
-//
-// Use Result <void*, EhErrorLocated> for void and just return Ok(nullptr)
-//
-// ** Refactor hard-crash assertions to instead return the appropriate Error
-//    Check is_ok()/is_err() on all codegen calls to propagate up an
-//    early-return to escape the tree.
-//
-// ** Similarly: refactor assertions out of helper functions where possible.
-//    Prefer to return results and propagate -> it's most likely they should
-//    also pass in their location data for error construction, warnings, etc.
-//
-// ** Most of these asserts are marked, the remaining ones should have a
-//    comment to mark where they're invariant.
-//
-// *** TODO: revisit casting functions -> add location data for warnings on
-//     truncation -> especially function/pointer to byte and similar.
-//     These are never errors, but make the debugging easier by emitting a
-//     warning.
+// - Current plan is to add ExprKind::Promoted
+// I think it's reasonable to promote a word to a pointer
+// on assignment, automatically when:
+//  1. There is no branch context (switch/if).
+//  2. The LHS is a variable.
+//  3. The RHS is a pointer.
+//  OR:
+//  -> The user has explicitly cast the RHS.
+//  Conversely: demotion to word should follow the
+//  same semantics here.
 
 using namespace llvm;
 using namespace eh_mangle;
@@ -87,6 +83,22 @@ using StatResult = Result<void, errors::EhErrorLocated>;
 using AddrResult = Result<Value *, errors::EhErrorLocated>;
 
 // ------------- UTILITY ------------------------------
+
+// FORWARD DECLARATIONS FOR BINOPs
+static Result<LLVMExprCodegen, errors::EhErrorLocated>
+binop_expr(Binop op, ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx);
+
+static Result<LLVMExprCodegen, errors::EhErrorLocated>
+binop_aug_assign(Binop op, ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx);
+
+static Result<LLVMExprCodegen, errors::EhErrorLocated>
+binop_assignment(ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx);
+
+static LLVMExprCodegen expr_arithmetic(Binop op, Type *lhs_type,
+                                       LLVMExprCodegen lhs, LLVMExprCodegen rhs,
+                                       Llctx &ctx);
+static std::pair<Value *, Value *>
+handle_ptr_arithmetic(LLVMExprCodegen lhs, LLVMExprCodegen rhs, Llctx &ctx);
 
 // This might spit out unused if -Wunused-* is on
 // -> If that's the case and there's always an additional message, get rid of
@@ -107,7 +119,6 @@ static errors::EhErrorLocated make_error(size_t line, size_t col,
 // This always has to be the base pointer as the starting value.
 static void create_shadow_pointer(Llctx &ctx, const std::string &id,
                                   LLVMValue *start_val, ExprKind ptr_kind) {
-  auto fn = ctx.builder().GetInsertBlock()->getParent();
 
   auto tmp = ctx.entry_builder();
   auto alloca = tmp.CreateAlloca(ctx.ptr_type(), nullptr, id);
@@ -246,12 +257,17 @@ static std::pair<Value *, ExprKind> lookup_addr(Llctx &ctx,
 
 // The ASTString/Word Deref functions need to do a bit of additional massaging
 // with foreign types, so they need to handle this stuff differently.
+// TODO: this -may- need some additional care;
+// it doesn't currently return more information than a boolean;
+// -> shadowed pointers and promoted pointers are both pointer variables,
+//    but they require an initial load to get the actual address.
 static bool is_pointer(ExprKind k) {
   switch (k) {
   case ExprKind::Pointer:
   case ExprKind::BytePointer:
   case ExprKind::Foreign:
-  case ExprKind::Function: {
+  case ExprKind::Function:
+  case ExprKind::Promoted: {
     return true;
   }
   case ExprKind::Unknown:
@@ -261,6 +277,8 @@ static bool is_pointer(ExprKind k) {
   }
 }
 
+// This may end up going fully unused
+// -> if that's the case, then remove this.
 static bool both_pointers(ExprKind k1, ExprKind k2) {
   return is_pointer(k1) && is_pointer(k2);
 }
@@ -282,6 +300,10 @@ static Value *cast_to_word(Value *val, ExprKind kind, Llctx &ctx) {
     // interpreted to mean zero-extended, like as are done with shifts.
     return ctx.builder().CreateZExt(val, type);
   }
+  // Promoted pointers are the same word alloca;
+  // Promotion is an internal implementation
+  // detail to trigger implicit pointer arithmetic.
+  case ExprKind::Promoted:
   case ExprKind::Word: {
     return val;
   }
@@ -316,6 +338,7 @@ static Value *cast_to_byte(Value *val, ExprKind kind, Llctx &ctx) {
   case ExprKind::Byte: {
     return val;
   }
+  case ExprKind::Promoted:
   case ExprKind::Word: {
     return ctx.builder().CreateTrunc(val, byte_type);
   }
@@ -360,6 +383,7 @@ static Value *cast_to_ptr(Value *val, ExprKind kind, Llctx &ctx) {
     // interpreted to mean zero-extended, like as are done with shifts.
     val = ctx.builder().CreateZExt(val, word_type);
   }
+  case ExprKind::Promoted:
   case ExprKind::Word: {
     return ctx.builder().CreateIntToPtr(val, ptr_type);
   }
@@ -482,19 +506,11 @@ move_default_case_last(std::vector<std::unique_ptr<ASTStatement>> &cases,
   }
 }
 
-// I'm not sure whether to let them remain as pointers,
-// The casting may get stanky.
-// ** The lvalue invariants have yet to be implemented during parsing,
-// for now, just assert and let the compiler fail.
-
-// NOTE: when pointer-tracking/pointer-promotion is implemented (+ IfContext),
-// Update accordingly when encountering VariableExprs.
-// TODO: remove the assertions; transform into result.
 static Result<LLVMExprCodegen, errors::EhErrorLocated>
 binop_assignment(ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx) {
 
-  // TODO: come back to this and refactor if the error can be caught during
-  // parsing.
+  // TODO: there's a TODO in parser.y to enforce this in parsing.
+  // When that's done, remove this redundancy.
   auto l_type = lhs.type();
   auto is_lvalue = l_type == ASTType::ASTVariableExpr ||
                    l_type == ASTType::ASTWordDeref ||
@@ -515,6 +531,13 @@ binop_assignment(ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx) {
   // Get the address of the lhs.
   Value *l_addr;
   ExprKind l_kind;
+
+  // -> this gets copy-constructed if there's a symbol table lookup
+  //    involved.
+  //
+  // ** It's moved up here, because it's required for
+  // pointer-promotion/demotion.
+  std::string id{};
   if (lhs.type() == ASTType::ASTWordDeref) {
     l_kind = ExprKind::Word;
     auto &node = static_cast<ASTWordDeref &>(lhs);
@@ -534,14 +557,14 @@ binop_assignment(ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx) {
   } else {
     // Otherwise, we have to perform a symbol lookup.
     auto &node = static_cast<ASTVariableExpr &>(lhs);
-    std::string id{node.name()};
+    id = node.name();
     eh_mangle::mangle_name(id);
 
     // This is expected to handle shadowing.
-    auto pair = lookup_addr(ctx, id);
+    auto lookup = lookup_addr(ctx, id);
     // At some point these are expected to be transformed into proper
     // warning-to-exit functions.
-    if (pair.second == ExprKind::Unknown) {
+    if (lookup.second == ExprKind::Unknown) {
       auto msg =
           std::string{"Invalid use of unknown identifier: "} + node.name();
       auto err =
@@ -550,7 +573,7 @@ binop_assignment(ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx) {
       return ExprResult::Err(std::move(err));
     }
 
-    if (pair.second == ExprKind::Function) {
+    if (lookup.second == ExprKind::Function) {
       auto msg =
           std::string{"Cannot assign to function identifier: "} + node.name();
       auto err =
@@ -567,7 +590,7 @@ binop_assignment(ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx) {
     // -> for externs, this means a local copy will be recorded
     //    and will shadow the global address.
 
-    if (pair.second == ExprKind::Pointer) {
+    if (lookup.second == ExprKind::Pointer) {
       auto r_try_eval = rhs.codegen(ctx);
       if (r_try_eval.is_err())
         return r_try_eval;
@@ -576,7 +599,7 @@ binop_assignment(ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx) {
 
       Value *ptr;
       if (!ctx.is_shadowed(id)) {
-        create_shadow_pointer(ctx, id, pair.first, ExprKind::Pointer);
+        create_shadow_pointer(ctx, id, lookup.first, ExprKind::Pointer);
         // Get the address of the new shadow pointer.
         auto new_addr = lookup_addr(ctx, id);
         assert(new_addr.first && "Missing base shadow pointer.");
@@ -586,7 +609,7 @@ binop_assignment(ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx) {
       } else {
         // Store in the shadow pointer -> which is expected
         // to be returned by lookup_addr.
-        ptr = pair.first;
+        ptr = lookup.first;
       }
 
       ctx.builder().CreateStore(rhs, ptr);
@@ -598,7 +621,7 @@ binop_assignment(ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx) {
       return ExprResult::Ok(ret);
     }
 
-    if (pair.second == ExprKind::BytePointer) {
+    if (lookup.second == ExprKind::BytePointer) {
       auto r_try_eval = rhs.codegen(ctx);
       if (r_try_eval.is_err())
         return r_try_eval;
@@ -609,7 +632,7 @@ binop_assignment(ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx) {
       if (!ctx.is_shadowed(id)) {
         // If there's no shadow pointer created yet, create one with the new
         // value -> this will create a store of the base pointer.
-        create_shadow_pointer(ctx, id, pair.first, ExprKind::BytePointer);
+        create_shadow_pointer(ctx, id, lookup.first, ExprKind::BytePointer);
         // Get the address of the new shadow pointer.
         auto new_addr = lookup_addr(ctx, id);
         assert(new_addr.first && "Missing base shadow pointer.");
@@ -617,7 +640,7 @@ binop_assignment(ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx) {
                "ExprKind not recorded in shadow pointer creation.");
         ptr = new_addr.first;
       } else {
-        ptr = pair.first;
+        ptr = lookup.first;
       }
       // Store in the shadow pointer -> which is expected
       // to be returned by lookup_addr.
@@ -631,8 +654,9 @@ binop_assignment(ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx) {
     }
 
     // Foreign is assumed to be of type "word".
-    l_kind = (pair.second == ExprKind::Foreign) ? ExprKind::Word : pair.second;
-    l_addr = pair.first;
+    l_kind =
+        (lookup.second == ExprKind::Foreign) ? ExprKind::Word : lookup.second;
+    l_addr = lookup.first;
   }
 
   // Store the rhs in the address.
@@ -644,6 +668,8 @@ binop_assignment(ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx) {
   // Handle Byte/Word.
   // The rhs will have to be coerced into whatever the lhs is.
   switch (l_kind) {
+    // The underlying memory for "Promoted" ExprKind is the same as Word.
+  case ExprKind::Promoted:
   case ExprKind::Word: {
     auto r_try_eval = rhs.codegen(ctx);
     if (r_try_eval.is_err())
@@ -652,10 +678,50 @@ binop_assignment(ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx) {
     auto r_eval = std::move(r_try_eval).unwrap();
 
     auto val = cast_to_word(r_eval.val, r_eval.kind, ctx);
+
+    // Promotions/Demotions
+    auto needs_promotion = lhs.type() == ASTType::ASTVariableExpr &&
+                           !ctx.in_branch_context() && is_pointer(r_eval.kind);
+    auto needs_demotion = lhs.type() == ASTType::ASTVariableExpr &&
+                          !ctx.in_branch_context() && !is_pointer(r_eval.kind);
+
+    // IF the RHS is a cast, honor it, since it's explicit.
+    if (rhs.type() == ASTType::ASTCast) {
+      auto &node = static_cast<ASTCast &>(rhs);
+      // Check what kind of cast it is.
+      auto cast_type = node.cast_type();
+      needs_promotion |= cast_type == CastType::Pointer;
+      needs_demotion |= cast_type != CastType::Pointer;
+    }
+
+    assert(((needs_promotion ^ needs_demotion) ||
+            (!needs_promotion && !needs_demotion)) &&
+           "Pointer promotion and demotion are not mutually exclusive.");
+
     ctx.builder().CreateStore(val, l_addr);
     ret.val = val;
+
+    if (needs_promotion) {
+      assert(!id.empty() && "No variable name when word is being promoted.");
+      if (!ctx.promote_to_pointer(id))
+        assert(false && "Unreachable: LHS missing variable should be caught "
+                        "after address lookup.");
+
+      ret.kind = ExprKind::Promoted;
+    }
+
+    if (needs_demotion) {
+      assert(!id.empty() && "No variable name when word is being demoted.");
+      if (!ctx.demote_to_word(id)) {
+        assert(false && "Unreachable: LHS missing variable should be caught "
+                        "after address lookup.");
+      }
+      ret.kind = ExprKind::Word;
+    }
+
     break;
   }
+
   case ExprKind::Byte: {
     auto r_try_eval = rhs.codegen(ctx);
     if (r_try_eval.is_err())
@@ -675,7 +741,21 @@ binop_assignment(ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx) {
     ret.val = val;
     break;
   }
-    // This is a "I did something wrong, not a possible code path."
+  // Pointers.
+  case ExprKind::Pointer:
+  case ExprKind::BytePointer: {
+    auto r_try_eval = rhs.codegen(ctx);
+    if (r_try_eval.is_err())
+      return r_try_eval;
+
+    auto r_eval = std::move(r_try_eval).unwrap();
+    auto val = cast_to_byte(r_eval.val, r_eval.kind, ctx);
+    ctx.builder().CreateStore(val, l_addr);
+    ret.val = val;
+    break;
+  }
+
+  // This is a "I did something wrong, not a possible code path."
   default:
     assert(false && "Missing assertion in LHS address/Kind deduction.");
   }
@@ -686,10 +766,10 @@ binop_assignment(ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx) {
 static Result<LLVMExprCodegen, errors::EhErrorLocated>
 binop_aug_assign(Binop op, ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx) {
   auto word_type = ctx.word_type();
-  // ASTStringDeref is already enforced during parsing.
-  // The other two are not, (yet)
-
   auto l_type = lhs.type();
+  // These could probably be enforced in parsing
+  // There's a TODO marked there; when that's implemented remove this
+  // redundancy.
   auto is_lvalue =
       l_type == ASTType::ASTVariableExpr || l_type == ASTType::ASTWordDeref;
   if (!is_lvalue) {
@@ -707,6 +787,9 @@ binop_aug_assign(Binop op, ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx) {
   // Get the address of the lhs.
   Value *l_addr;
   ExprKind l_kind;
+  // For possible pointer promotion, the (mangled) id needs to be passed in.
+  // If it's a word-dereference, the string will be empty.
+  std::string id{};
   if (lhs.type() == ASTType::ASTWordDeref) {
     l_kind = ExprKind::Word;
     auto &node = static_cast<ASTWordDeref &>(lhs);
@@ -719,17 +802,41 @@ binop_aug_assign(Binop op, ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx) {
     // Otherwise, we have to perform a symbol lookup.
     auto &node = static_cast<ASTVariableExpr &>(lhs);
     // Mangle the name to get the correct lookup.
-    std::string id{node.name()};
+    id = node.name();
     eh_mangle::mangle_name(id);
-    auto pair = lookup_addr(ctx, id);
+    auto lookup = lookup_addr(ctx, id);
 
-    // The only two valid kinds are Foreign and Word.
-    // It can't be a pointer (right now).
-    // When pointer tracking is introduced (and separated from arrays)
-    // this can be a bit less strict.
-    // TODO: Refactor this once shadowing machinery (and pointer-promoition)
-    // are implemented.
-    if (!(pair.second == ExprKind::Word || pair.second == ExprKind::Foreign)) {
+    // Invalid lvalue ExprKinds:
+    //  - Function
+    //  - Byte
+    //  - Unknown (use-before-declare error)
+    switch (lookup.second) {
+    case ExprKind::Word:
+    case ExprKind::Foreign:
+    case ExprKind::Promoted:
+      break;
+    case ExprKind::Pointer:
+    case ExprKind::BytePointer: {
+      if (!ctx.is_shadowed(id)) {
+        // Create the shadow pointer.
+        create_shadow_pointer(ctx, id, lookup.first, lookup.second);
+        // Perform the lookup again to get the shadow pointer.
+        lookup = lookup_addr(ctx, id);
+        assert(lookup.first && "Missing base shadow pointer.");
+        assert(is_pointer(lookup.second) &&
+               "ExprKind not recorded in shadow pointer creation.");
+      }
+      break;
+    }
+    case ExprKind::Unknown: {
+      auto msg =
+          std::string{"Invalid use of unknown identifier: "} + node.name();
+      auto err =
+          make_error(node.line(), node.col(),
+                     errors::CompilerError::MissingIdentifier, std::move(msg));
+      return ExprResult::Err(std::move(err));
+    }
+    default: {
       auto msg = std::string("Cannot assign to invalid lvalue reference: ") +
                  node.name();
 
@@ -739,21 +846,16 @@ binop_aug_assign(Binop op, ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx) {
 
       return ExprResult::Err(std::move(err));
     }
+    }
 
-    // Foreign is assumed to be of type "word".
-    l_kind = (pair.second == ExprKind::Foreign) ? ExprKind::Word : pair.second;
-    l_addr = pair.first;
+    l_kind = lookup.second;
+    l_addr = lookup.first;
   }
 
   LLVMExprCodegen ret;
-  // LKind has to be ExprKind::Word (see above assertions).
   ret.kind = l_kind;
-  // Handle the rhs -> for now, there is no pointer-promotion yet.
-  // If that does end up being implemented, the rhs-evaluation and casting will
-  // become more complicated -(pointer += pointer => add, vs pointer += scalar
-  // => GEP), etc.
-  //
-  // For now: this can just bitcast to word.
+
+  bool lhs_ptr = is_pointer(l_kind);
 
   auto r_try_eval = rhs.codegen(ctx);
   if (r_try_eval.is_err())
@@ -761,95 +863,166 @@ binop_aug_assign(Binop op, ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx) {
 
   auto r_eval = std::move(r_try_eval).unwrap();
 
-  auto r_val = cast_to_word(r_eval.val, r_eval.kind, ctx);
+  // Load the lhs into ret.
+  ret.val = ctx.builder().CreateLoad(word_type, l_addr);
 
-  // Load the lhs
-  Value *val = ctx.builder().CreateLoad(word_type, l_addr);
-  // Create the operation.
+  // This is only technically relevant for implicit pointer arithmetic.
+  // but it's needed for both pluseq and minuseq.
+  Type *lhs_type;
+  if (lhs_ptr && l_kind != ExprKind::Promoted) {
+    lhs_type = ctx.ptr_type();
+    // It's not possible for the LHS to be anything other than
+    // a pointer(variable) or a word.
+  } else {
+    assert((l_kind == ExprKind::Word || l_kind == ExprKind::Promoted) &&
+           "Invalid Exprkind in binop_aug_assign.");
+    lhs_type = word_type;
+  }
+
+  // For caching in-case the expression returns a
+  // different type -> for possible pointer promotion.
+  ExprKind eval_kind = ExprKind::Unknown;
   switch (op) {
   case Binop::PlusEq: {
-    val = ctx.builder().CreateAdd(val, r_val);
-    ctx.builder().CreateStore(val, l_addr);
+    auto ptr_expr = handle_ptr_arithmetic(ret, r_eval, ctx);
+
+    if (!ptr_expr.first) {
+      ret = expr_arithmetic(Binop::Plus, lhs_type, ret, r_eval, ctx);
+      // Cache the eval kind in-case of pointer promotion.
+      eval_kind = ret.kind;
+      if (ret.kind != l_kind) {
+        if (l_kind == ExprKind::Word || l_kind == ExprKind::Promoted)
+          ret.val = cast_to_word(ret.val, ret.kind, ctx);
+        else
+          ret.val = cast_to_ptr(ret.val, ret.kind, ctx);
+        ret.kind = l_kind;
+      }
+
+    } else {
+      // Compute the address.
+      // TODO: this may become redundant, but for now, there are
+      // problems with implicit pointer tracking (and GEP in binops).
+      // For now, just cast_to_ptr and let it be returned if it's already ptr.
+      ptr_expr.first = cast_to_ptr(ptr_expr.first, l_kind, ctx);
+      ret.val = ctx.builder().CreateInBoundsGEP(word_type, ptr_expr.first,
+                                                {ptr_expr.second});
+
+      // If the pointer wasn't on the LHS, it was on the RHS.
+      eval_kind = (lhs_ptr) ? l_kind : r_eval.kind;
+
+      ret.kind = l_kind;
+      if (lhs_type == word_type) {
+        ret.val = ctx.builder().CreatePtrToInt(ret.val, word_type);
+      }
+    }
+
+    ctx.builder().CreateStore(ret.val, l_addr);
+
     break;
   }
 
   case Binop::MinusEq: {
-    val = ctx.builder().CreateSub(val, r_val);
-    ctx.builder().CreateStore(val, l_addr);
-    break;
-  }
-  case Binop::TimesEq: {
-    val = ctx.builder().CreateMul(val, r_val);
-    ctx.builder().CreateStore(val, l_addr);
-    break;
-  }
-  // Signed division**
-  case Binop::DivEq: {
-    val = ctx.builder().CreateSDiv(val, r_val);
-    ctx.builder().CreateStore(val, l_addr);
+    auto ptr_expr = handle_ptr_arithmetic(ret, r_eval, ctx);
+
+    if (!ptr_expr.first) {
+      ret = expr_arithmetic(Binop::Minus, lhs_type, ret, r_eval, ctx);
+
+      eval_kind = ret.kind;
+      if (ret.kind != l_kind) {
+        if (l_kind == ExprKind::Word || l_kind == ExprKind::Promoted)
+          ret.val = cast_to_word(ret.val, ret.kind, ctx);
+        else
+          ret.val = cast_to_ptr(ret.val, ret.kind, ctx);
+        ret.kind = l_kind;
+      }
+    } else {
+
+      // idx - ptr (i.e, ptr isn't lhs)
+      if (ptr_expr.first != ret.val) {
+        ptr_expr.first = ctx.builder().CreateNeg(ptr_expr.first);
+      }
+
+      // Compute the address.
+      // TODO: see above comment -> this may get removed.
+      //  --There's stale state with the pointer tracking.
+      // For now, just cast_to_ptr and let it be returned if it's already ptr.
+      ptr_expr.first = cast_to_ptr(ptr_expr.first, l_kind, ctx);
+      ret.val = ctx.builder().CreateInBoundsGEP(word_type, ptr_expr.first,
+                                                {ptr_expr.second});
+
+      // If the pointer wasn't on the LHS, it was on the RHS.
+      eval_kind = (lhs_ptr) ? l_kind : r_eval.kind;
+
+      ret.kind = l_kind;
+      if (lhs_type == word_type) {
+        ret.val = ctx.builder().CreatePtrToInt(ret.val, word_type);
+      }
+    }
     break;
   }
 
-  case Binop::ModEq: {
-    val = ctx.builder().CreateSRem(val, r_val);
-    ctx.builder().CreateStore(val, l_addr);
-    break;
-  }
-
-  // All shifts are logical -> only the right needs that specified.
-  case Binop::RshiftEq: {
-    val = ctx.builder().CreateLShr(val, r_val);
-    ctx.builder().CreateStore(val, l_addr);
-    break;
-  }
-
-  // There's no sign-extension in Lshifts.
-  // So it doesn't matter.
-  case Binop::LshiftEq: {
-    val = ctx.builder().CreateShl(val, r_val);
-    ctx.builder().CreateStore(val, l_addr);
-    break;
-  }
-
-  case Binop::AndEq: {
-    val = ctx.builder().CreateAnd(val, r_val);
-    ctx.builder().CreateStore(val, l_addr);
-    break;
-  }
-
-  case Binop::XorEq: {
-    val = ctx.builder().CreateXor(val, r_val);
-    ctx.builder().CreateStore(val, l_addr);
-    break;
-  }
-
+  case Binop::TimesEq:
+  case Binop::DivEq:
+  case Binop::ModEq:
+  case Binop::RshiftEq:
+  case Binop::LshiftEq:
+  case Binop::AndEq:
+  case Binop::XorEq:
   case Binop::OrEq: {
-    val = ctx.builder().CreateOr(val, r_val);
-    ctx.builder().CreateStore(val, l_addr);
+    auto try_bop = to_non_assign(op);
+    // This should -never- ever be anything but an expression operator.
+    // -> unwrap it and if there's a failure, something's wrong with the
+    // function impl.
+    auto bop = std::move(try_bop).unwrap();
+    ret = expr_arithmetic(bop, lhs_type, ret, r_eval, ctx);
+    eval_kind = ret.kind;
+
+    if (ret.kind != l_kind) {
+      if (l_kind == ExprKind::Word || l_kind == ExprKind::Promoted)
+        ret.val = cast_to_word(ret.val, ret.kind, ctx);
+      else
+        ret.val = cast_to_ptr(ret.val, ret.kind, ctx);
+      ret.kind = l_kind;
+    }
+
+    ctx.builder().CreateStore(ret.val, l_addr);
     break;
   }
   default:
     assert(false && "Invalid aug_assignment operand");
   }
+  assert(eval_kind != ExprKind::Unknown &&
+         "Not all switch paths set the eval_kind.");
 
-  ret.val = val;
+  // If the LHS is a word and the RHS is a pointer,
+  // even if the expression doesn't make a whole lot of sense,
+  // I think it's safe to assume that the intent is to coerce
+  // the lhs into a pointer.
+  //
+  // It doesn't follow to demote on an aug-assignment of a non-pointer.
+  if (l_kind == ExprKind::Word && is_pointer(eval_kind)) {
+    // Promote
+    if (lhs.type() == ASTType::ASTVariableExpr && !ctx.in_branch_context()) {
+      // This has to have the mangled name set for the above expression to
+      // hold.
+      assert(!id.empty() && "No variable name when word is being promoted.");
+
+      if (!ctx.promote_to_pointer(id))
+        assert(false && "Unreachable: LHS missing variable should be caught "
+                        "after address lookup.");
+    }
+  }
+
   return ExprResult::Ok(ret);
 }
 
-static LLVMExprCodegen expr_relational(Binop op, Type *lhs_type,
-                                       LLVMExprCodegen lhs, LLVMExprCodegen rhs,
-                                       Llctx &ctx) {
-  auto ptr_type = ctx.ptr_type();
-  auto word_type = ctx.word_type();
-  auto byte_type = ctx.byte_type();
+// All the relational operations have to return "word" anyway,
+// so the comparison is just done as words and zexted back to isize.
+static LLVMExprCodegen expr_relational(Binop op, LLVMExprCodegen lhs,
+                                       LLVMExprCodegen rhs, Llctx &ctx) {
 
-  if (lhs_type == ptr_type) {
-    rhs.val = cast_to_ptr(rhs.val, rhs.kind, ctx);
-  } else if (lhs_type == byte_type) {
-    rhs.val = cast_to_byte(rhs.val, rhs.kind, ctx);
-  } else {
-    rhs.val = cast_to_word(rhs.val, rhs.kind, ctx);
-  }
+  lhs.val = cast_to_word(lhs.val, lhs.kind, ctx);
+  rhs.val = cast_to_word(rhs.val, rhs.kind, ctx);
 
   LLVMExprCodegen ret;
   switch (op) {
@@ -888,7 +1061,7 @@ static LLVMExprCodegen expr_relational(Binop op, Type *lhs_type,
 
   // This returns i1, so it needs to be zexted back --> since it's logical
   // it's returned as word-type.
-  ret.val = ctx.builder().CreateZExt(ret.val, word_type);
+  ret.val = ctx.builder().CreateZExt(ret.val, ctx.word_type());
   ret.kind = ExprKind::Word;
   return ret;
 }
@@ -897,6 +1070,7 @@ static LLVMExprCodegen expr_relational(Binop op, Type *lhs_type,
 // It just returns the lhs as the ptr, the rhs as the idx.
 static std::pair<Value *, Value *>
 handle_ptr_arithmetic(LLVMExprCodegen lhs, LLVMExprCodegen rhs, Llctx &ctx) {
+  // These should both properly follow "promoted pointers."
   auto lhs_ptr = is_pointer(lhs.kind);
   auto rhs_ptr = is_pointer(rhs.kind);
 
@@ -942,24 +1116,51 @@ handle_ptr_arithmetic(LLVMExprCodegen lhs, LLVMExprCodegen rhs, Llctx &ctx) {
 
 // This function assumes that the arithmetic is purely arithmetic,
 // and not pointer/word plus/minus (i.e. requiring pointer arithmetic).
-
-// TODO: once pointer-promotion rules are decided, handle the kind properly.
 static LLVMExprCodegen expr_arithmetic(Binop op, Type *lhs_type,
                                        LLVMExprCodegen lhs, LLVMExprCodegen rhs,
                                        Llctx &ctx) {
   auto ptr_type = ctx.ptr_type();
   auto byte_type = ctx.byte_type();
-
-  if (lhs_type == ptr_type) {
-    rhs.val = cast_to_ptr(rhs.val, rhs.kind, ctx);
-  } else if (lhs_type == byte_type) {
-    rhs.val = cast_to_byte(rhs.val, rhs.kind, ctx);
-  } else {
-    rhs.val = cast_to_word(rhs.val, rhs.kind, ctx);
-  }
-
   LLVMExprCodegen ret;
   ret.kind = lhs.kind;
+
+  // I'm not super confident whether this really saves a lot of
+  // time with fewer comparisons,
+  // since byte-lhs forces additional comparison.
+  // (it's not really much to fuss over anyway, but still).
+
+  // Pointers and words are the same size, and this is just plain arithmetic.
+  // However, I think it's more sound to consider "pointer" to dominate
+  // and let the caller decide what to do after the expression has been
+  // evaluated.
+  if (lhs_type == ptr_type) {
+    rhs.val = cast_to_ptr(rhs.val, rhs.kind, ctx);
+    // ExprKind::kind is technically a little difficult to deduce here,
+    // since BytePointer | Pointer | Function | ... are all just "ptr"
+    // -> just take whatever the LHS is for now.
+  } else if (lhs_type == byte_type) {
+    if (is_pointer(rhs.kind) && rhs.kind != ExprKind::Promoted) {
+      lhs.val = cast_to_ptr(lhs.val, lhs.kind, ctx);
+    } else {
+      lhs.val = cast_to_word(lhs.val, lhs.kind, ctx);
+    }
+    ret.kind = rhs.kind;
+  } else {
+    // Since this involves a cast to pointer, the rhs.kind
+    // has to be updated to the RHS exprkind (non-pointer)
+    if (is_pointer(rhs.kind) && rhs.kind != ExprKind::Promoted) {
+      lhs.val = cast_to_ptr(lhs.val, lhs.kind, ctx);
+      ret.kind = rhs.kind;
+    } else {
+      // This will just return rhs if rhs is already word.
+      rhs.val = cast_to_word(rhs.val, rhs.kind, ctx);
+
+      // It doesn't really matter if this is "Word" or "Promoted"
+      // here, since ExprKind is more for handling the memory representation.
+      ret.kind = lhs.kind;
+    }
+  }
+
   switch (op) {
   case Binop::Plus: {
     ret.val = ctx.builder().CreateAdd(lhs.val, rhs.val);
@@ -1235,7 +1436,7 @@ binop_expr(Binop op, ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx) {
       return ExprResult::Err(std::move(err));
     }
     // If we have 2 unwrapped LHS/RHS, things should be assumed to be correct.
-    return ExprResult::Ok(expr_relational(op, lhs_type, l_eval, r_eval, ctx));
+    return ExprResult::Ok(expr_relational(op, l_eval, r_eval, ctx));
   }
 
   //----------------ARITHMETIC.
@@ -1272,18 +1473,21 @@ binop_expr(Binop op, ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx) {
     }
 
     // The lhs of the pair is the base pointer.
-    LLVMExprCodegen ptr;
+    // And the ret.kind has to -be- that pointer kind.
     if (ptr_expr.first == l_eval.val) {
-      ptr = l_eval;
+      ret.kind = l_eval.kind;
     } else {
-      ptr = r_eval;
+      ret.kind = r_eval.kind;
     }
 
     // Create GEP.
     // --> Per the semantics of the language, all pointer arithmetic moves the
     // address by a word.
     // --> i.e. you can't have a byte-stride.
-    ret.kind = ptr.kind;
+    // TODO: see above comment -> this may get removed.
+    //  --There's stale state with the pointer tracking.
+    // For now, just cast_to_ptr and let it be returned if it's already ptr.
+    ptr_expr.first = cast_to_ptr(ptr_expr.first, l_eval.kind, ctx);
     ret.val = ctx.builder().CreateInBoundsGEP(word_type, ptr_expr.first,
                                               {ptr_expr.second});
     return ExprResult::Ok(ret);
@@ -1317,13 +1521,14 @@ binop_expr(Binop op, ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx) {
     }
 
     // The lhs of the pair is the base pointer.
-    LLVMExprCodegen ptr;
-    bool negate_res = false;
+    // If the expression is: idx - ptr, negate the ptr.
+    // (and set the ret.kind to r_eval.kind to make sure it's the right kind of
+    // ptr.)
     if (ptr_expr.first == l_eval.val) {
-      ptr = l_eval;
+      ret.kind = l_eval.kind;
     } else {
-      ptr = r_eval;
-      negate_res = true;
+      ret.kind = r_eval.kind;
+      ptr_expr.first = ctx.builder().CreateNeg(ptr_expr.first);
     }
 
     // Negate the index of the rhs.
@@ -1331,19 +1536,12 @@ binop_expr(Binop op, ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx) {
 
     // Create GEP.
     // See above re: no byte-stride
-    ret.kind = ptr.kind;
+    // TODO: see above comment -> this may get removed.
+    //  --There's stale state with the pointer tracking.
+    // For now, just cast_to_ptr and let it be returned if it's already ptr.
+    ptr_expr.first = cast_to_ptr(ptr_expr.first, l_eval.kind, ctx);
     ret.val = ctx.builder().CreateInBoundsGEP(word_type, ptr_expr.first,
                                               {ptr_expr.second});
-
-    // If we have to negate the result:
-    // e.g. expr = idx - ptr;
-    // --> idx - ptr = - (ptr - idx)
-    // --> the above GEP computes ptr - idx.
-    //
-    // *** This is heavily discouraged, but it's part of the language.
-    if (negate_res) {
-      ret.val = ctx.builder().CreateNeg(ret.val);
-    }
 
     return ExprResult::Ok(ret);
   }
@@ -1378,7 +1576,7 @@ binop_expr(Binop op, ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx) {
 
   default:
     // This is an invariant -> the initial match at the ASTBinop node should
-    // dispatch to binop_aug_assign
+    // dispatch to binop_assign
     assert(false && "Assignment operator sent to binop_expr.");
   }
 }
@@ -1770,6 +1968,7 @@ Result<void, errors::EhErrorLocated> ASTGlobalArray::codegen(Llctx &ctx) {
       // Byte shouldn't ever appear - This is invaariant per the grammar.
       // Foreign shouldn't ever appear - Foreign identifiers only get recorded
       // in extrn statements.
+      // Promoted pointers only appear upon use.
       assert(false && "Invalid Expr (foreign/byte) appeared in ASTGlobalArray");
     }
 
@@ -1970,20 +2169,22 @@ ASTVariableExpr::codegen(Llctx &ctx) {
   std::string id{m_name};
   eh_mangle::mangle_name(id);
 
-  auto pair = lookup_addr(ctx, id);
+  auto lookup = lookup_addr(ctx, id);
   // If it's unknown, then this is considered a semantic violation
   // since this codegen is called up during rvalue evaluation.
   LLVMExprCodegen ret;
-  ret.kind = pair.second;
-  switch (pair.second) {
+  ret.kind = lookup.second;
+  switch (lookup.second) {
+  case ExprKind::Promoted:
   case ExprKind::Word: {
     // Create a word load.
-    ret.val = ctx.builder().CreateLoad(ctx.word_type(), pair.first);
+    ret.val = ctx.builder().CreateLoad(ctx.word_type(), lookup.first);
+    ret.val = ctx.builder().CreateIntToPtr(ret.val, ctx.word_type());
     break;
   }
   case ExprKind::Byte: {
     // Create a byte load.
-    ret.val = ctx.builder().CreateLoad(ctx.byte_type(), pair.first);
+    ret.val = ctx.builder().CreateLoad(ctx.byte_type(), lookup.first);
     break;
   }
   case ExprKind::Unknown: {
@@ -2003,9 +2204,9 @@ ASTVariableExpr::codegen(Llctx &ctx) {
     {
       if (ctx.is_shadowed(id)) {
         // Shadowed pointers are an alloca and need to be loaded.
-        ret.val = ctx.builder().CreateLoad(ctx.ptr_type(), pair.first);
+        ret.val = ctx.builder().CreateLoad(ctx.ptr_type(), lookup.first);
       } else {
-        ret.val = pair.first;
+        ret.val = lookup.first;
       }
       break;
     }
@@ -2017,9 +2218,8 @@ ASTVariableExpr::codegen(Llctx &ctx) {
 Result<LLVMExprCodegen, errors::EhErrorLocated>
 ASTExprList::codegen(Llctx &ctx) {
   auto size = m_exprs.size();
-  auto ptr_size = ctx.mod().getDataLayout().getPointerSizeInBits();
   // This deals exclusively in words.
-  auto type = Type::getIntNTy(ctx.ctx(), ptr_size);
+  auto type = ctx.word_type();
 
   auto arr_type = ArrayType::get(type, size);
   auto arr_values = std::vector<Constant *>(size);
@@ -2058,15 +2258,17 @@ ASTExprList::codegen(Llctx &ctx) {
       break;
     }
     case ExprKind::Pointer:
-    case ExprKind::BytePointer: {
+    case ExprKind::BytePointer:
+      // Function pointers are allowed in global expr lists.
+    case ExprKind::Function: {
       // For either of these, it's a global variable to a constant array,
-      // bitcast the first element pointer to.
+      // cast the first element pointer to.
       init_val = ConstantExpr::getPtrToInt(static_cast<Constant *>(val), type);
       break;
     }
     default:
-      assert(false &&
-             "Byte/foreign/unknown constants in global initializer list.");
+      assert(false && "Byte/foreign/promoted/unknown constants in global "
+                      "initializer list.");
     }
 
     arr_values[i] = init_val;
@@ -2327,11 +2529,18 @@ Result<Value *, errors::EhErrorLocated> ASTWordDeref::address(Llctx &ctx) {
   // it should have to be &id, specifically.
   bool rhs_has_ptr = false;
   switch (rhs.kind) {
+    // ExprKind::Promoted is assumed to have already been loaded and holds the
+    // pointer value.
+  case ExprKind::Promoted: {
+    // It -does- need to be turned into a pointer to be able to dereference it
+    // though.
+    rhs.val = cast_to_ptr(rhs.val, rhs.kind, ctx);
+    // The fallthrough in this switch is intentional.
+  }
   case ExprKind::Pointer:
   case ExprKind::BytePointer:
     // If the rhs is a function pointer, this is a logic error, but not
     // a synctactical one.
-    //
     // It is legal to dereference a function pointer; it's just going to result
     // in problems.
   case ExprKind::Function: {
@@ -2362,6 +2571,12 @@ Result<Value *, errors::EhErrorLocated> ASTWordDeref::address(Llctx &ctx) {
   // it can be assumed to -be- a pointer only if the rhs isn't a pointer.
   bool lhs_has_ptr = false;
   switch (lhs.kind) {
+  case ExprKind::Promoted: {
+    // It -does- need to be turned into a pointer to be able to dereference it
+    // though.
+    lhs.val = cast_to_ptr(lhs.val, lhs.kind, ctx);
+    // The fallthrough in this switch is intentional.
+  }
   case ExprKind::Pointer:
   case ExprKind::BytePointer:
     // Same as rhs -> this is a logic error, but not enforced by the language.
@@ -2377,7 +2592,7 @@ Result<Value *, errors::EhErrorLocated> ASTWordDeref::address(Llctx &ctx) {
     lhs_has_ptr = !rhs_has_ptr;
     // If the lhs is decided to not be a pointer, it needs to be loaded.
     if (!lhs_has_ptr) {
-      lhs.val = ctx.builder().CreateLoad(type, lhs.val);
+      lhs.val = cast_to_ptr(lhs.val, ExprKind::Word, ctx);
       lhs.kind = ExprKind::Word;
     }
     break;
@@ -2398,15 +2613,24 @@ Result<Value *, errors::EhErrorLocated> ASTWordDeref::address(Llctx &ctx) {
   // For storing the GEP
   Value *addr;
 
+  // There's a bug in the current pointer-promotion implementation.
+  // -I'm not quite sure what that is.
+  // -Always casting to pointer is -not- the solution,
+  //   -But use it currently for debugging, as it's a reasonably good
+  //    breakpoint.
+  //
   // (lhs_has, rhs_has) => addition,
   // (!lhs_has, rhs_has) => GEP, rhs is abs ptr
   // (lhs_has, !hrs_has) => GEP, lhs is abs ptr
   // (!lhs_has, !rhs_has) => GEP, lhs is promoted to abs ptr.
   if (lhs_has_ptr && rhs_has_ptr) {
+    lhs.val = cast_to_ptr(lhs.val, lhs.kind, ctx);
     addr = ctx.builder().CreateAdd(lhs.val, rhs.val);
   } else if (!lhs_has_ptr && rhs_has_ptr) {
+    rhs.val = cast_to_ptr(rhs.val, rhs.kind, ctx);
     addr = ctx.builder().CreateInBoundsGEP(type, rhs.val, {lhs.val});
   } else if (lhs_has_ptr && !rhs_has_ptr) {
+    lhs.val = cast_to_ptr(lhs.val, lhs.kind, ctx);
     addr = ctx.builder().CreateInBoundsGEP(type, lhs.val, {rhs.val});
   } else {
     // NOTE: this behavior does need to be documented.
@@ -2462,6 +2686,11 @@ Result<Value *, errors::EhErrorLocated> ASTStringDeref::address(Llctx &ctx) {
 
   // Some of this can probably be factored out, since the behavior
   // is similar to the ASTWordDeref and the GEP only differs on type.
+  //
+  // -> this is probably a good case for additional nodes in the inheritance
+  //    hierarchy.
+  //
+  // -> or, just write a function that takes in m_lhs/m_rhs.
 
   // Evaluate both halves
   auto try_rhs = m_rhs->codegen(ctx);
@@ -2478,6 +2707,13 @@ Result<Value *, errors::EhErrorLocated> ASTStringDeref::address(Llctx &ctx) {
 
   bool rhs_has_ptr = false;
   switch (rhs.kind) {
+    // This is assumed to be loaded and holding the ptr value.
+  case ExprKind::Promoted: {
+    // It -does- need to be turned into a pointer to be able to dereference it
+    // though.
+    rhs.val = ctx.builder().CreateIntToPtr(rhs.val, type);
+    // The fallthrough in this switch is intentional.
+  }
   case ExprKind::Pointer:
   case ExprKind::BytePointer:
     // This is not a semantic error, but a logical one.
@@ -2508,6 +2744,13 @@ Result<Value *, errors::EhErrorLocated> ASTStringDeref::address(Llctx &ctx) {
   // it can be assumed to -be- a pointer only if the rhs isn't a pointer.
   bool lhs_has_ptr = false;
   switch (lhs.kind) {
+    // This is assumed to be loaded and holding the ptr value.
+  case ExprKind::Promoted: {
+    // It -does- need to be turned into a pointer to be able to dereference it
+    // though.
+    lhs.val = ctx.builder().CreateIntToPtr(lhs.val, type);
+    // The fallthrough in this switch is intentional.
+  }
   case ExprKind::Pointer:
   case ExprKind::BytePointer:
   case ExprKind::Function: {
@@ -2595,7 +2838,12 @@ ASTStringDeref::codegen(Llctx &ctx) {
 
 //   NOTE: a fair amount of this could could be factored out into a
 //   function. The only differing behavior between pre and Post is that Post
-//   requires to return a subtraction.
+//   requires to return a subtraction (or the previous value).
+//   ** They're also long and I don't want to have to maintain
+//      coherence.
+//      -> It's a case where inheritance might be useful
+//      (or tag-type + static cast)
+//      -> or just send a reference to m_variable and m_inc_type
 //   -- For now, just kung-fu copy-paste the code.
 //
 // TODO: once a solution has been reasoned out for ExprKind::Pointer vs
@@ -2695,26 +2943,31 @@ ASTPreIncDec::codegen(Llctx &ctx) {
     //     it -should- create a shadow local variable that only exists for the
     //     life of the function.
 
-    Value *ptr;
     if (!ctx.is_shadowed(id)) {
       create_shadow_pointer(ctx, id, lookup.first, lookup.second);
       // Get the new shadowed pointer.
-      auto new_addr = lookup_addr(ctx, id);
-      assert(new_addr.first && "Missing base shadow pointer.");
-      assert(is_pointer(new_addr.second) &&
+      lookup = lookup_addr(ctx, id);
+      assert(lookup.first && "Missing base shadow pointer.");
+      assert(is_pointer(lookup.second) &&
              "ExprKind not recorded in shadow pointer creation.");
-      // Set the base pointer to the updated address.
-      ptr = new_addr.first;
-    } else {
-      ptr = lookup.first;
     }
 
     // Load the shadow pointer:
-    auto addr = ctx.builder().CreateLoad(ctx.ptr_type(), ptr);
+    auto addr = ctx.builder().CreateLoad(ctx.ptr_type(), lookup.first);
     // Increment it
     ret.val = ctx.builder().CreateInBoundsGEP(type, addr, {pre_incr});
     // Create a store instruction.
-    ctx.builder().CreateStore(ret.val, ptr);
+    ctx.builder().CreateStore(ret.val, lookup.first);
+    break;
+  }
+  case ExprKind::Promoted: {
+    auto pre_incr = ConstantInt::get(type, diff, true, false);
+    // Load the pointer:
+    auto addr = ctx.builder().CreateLoad(ctx.ptr_type(), lookup.first);
+    // Increment it
+    ret.val = ctx.builder().CreateInBoundsGEP(type, addr, {pre_incr});
+    // Create a store instruction.
+    ctx.builder().CreateStore(ret.val, lookup.first);
     break;
   }
 
@@ -2828,11 +3081,6 @@ ASTPostIncDec::codegen(Llctx &ctx) {
     break;
   }
 
-    // TODO: come back to this once arrays and pointers are separated.
-    // -- The logic is going to be slightly different, since the tracked
-    // non-array pointer
-    //    will just be a word alloca.
-
     // NOTE: this will make the initial element inaccessible without reversing
     // the operation/storing the address.
   case ExprKind::Pointer:
@@ -2842,28 +3090,37 @@ ASTPostIncDec::codegen(Llctx &ctx) {
     // NOTE: if these -do- happen to clobber a global scope variable,
     //     it -should- create a shadow local variable that only exists for the
     //     life of the function.
-    Value *ptr;
     if (!ctx.is_shadowed(id)) {
       // If a shadow pointer hasn't already been created,
       // Make one from the base pointer and store the address.
       create_shadow_pointer(ctx, id, lookup.first, lookup.second);
       // Get the new shadowed pointer.
-      auto new_addr = lookup_addr(ctx, id);
-      assert(new_addr.first && "Missing base shadow pointer.");
-      assert(is_pointer(new_addr.second) &&
+      lookup = lookup_addr(ctx, id);
+      assert(lookup.first && "Missing base shadow pointer.");
+      assert(is_pointer(lookup.second) &&
              "ExprKind not recorded in shadow pointer creation.");
       // Set the base pointer to the updated address.
-      ptr = new_addr.first;
-    } else {
-      ptr = lookup.first;
     }
     // Then, use the shadow pointer.
     // Load the pointer:
-    auto addr = ctx.builder().CreateLoad(ctx.ptr_type(), ptr);
+    auto addr = ctx.builder().CreateLoad(ctx.ptr_type(), lookup.first);
     // Increment it
     ret.val = ctx.builder().CreateInBoundsGEP(type, addr, {post_incr});
     // Create a store instruction.
-    ctx.builder().CreateStore(ret.val, ptr);
+    ctx.builder().CreateStore(ret.val, lookup.first);
+    // Return the previous address.
+    ret.val = addr;
+
+    break;
+  }
+  case ExprKind::Promoted: {
+    auto post_incr = ConstantInt::get(type, diff, true, false);
+    // Load the pointer:
+    auto addr = ctx.builder().CreateLoad(ctx.ptr_type(), lookup.first);
+    // Increment it
+    ret.val = ctx.builder().CreateInBoundsGEP(type, addr, {post_incr});
+    // Create a store instruction.
+    ctx.builder().CreateStore(ret.val, lookup.first);
     // Return the previous address.
     ret.val = addr;
 
@@ -2941,10 +3198,6 @@ Result<LLVMExprCodegen, errors::EhErrorLocated> ASTFnCall::codegen(Llctx &ctx) {
     callee = std::move(try_callee).unwrap();
   }
 
-  // TODO: refactor into Result::Err.
-  assert(callee.kind != ExprKind::Byte &&
-         "Byte should never be lvalue in fncall.");
-
   if (callee.kind == ExprKind::Byte) {
     auto err = make_error(m_lvalue->line(), m_lvalue->col(),
                           errors::CompilerError::IllegalLvalue,
@@ -2954,7 +3207,7 @@ Result<LLVMExprCodegen, errors::EhErrorLocated> ASTFnCall::codegen(Llctx &ctx) {
 
   // This is an invariant; it should have been addressed above with
   // get-or-insert function.
-  // --ExprKind::Unknown is a sentinel memeber to indicate ("missing from symbol
+  // --ExprKind::Unknown is a sentinel member to indicate ("missing from symbol
   // table");
   assert(callee.kind != ExprKind::Unknown &&
          "Unknown functions should already have correct codegen.");
@@ -2970,7 +3223,7 @@ Result<LLVMExprCodegen, errors::EhErrorLocated> ASTFnCall::codegen(Llctx &ctx) {
   // whether that happens. If not, then explicitly branch on
   // ExprKind::Function to make a direct call.
   // --> if this is not the case, reorder the function shape to do args
-  // first,
+  //     first,
   //     then prepare the function call & branch on ExprKind::Function vs
   //     pointer (indirect).
 
@@ -3112,13 +3365,28 @@ ASTTernary::codegen(Llctx &ctx) {
 
   // Despite everything being "word",
   // some bitcasting needs to be done if the lhs/rhs don't agree.
+  // -Technically- ExprKind::Promoted and ExprKind::Word have the same memory
+  // representation, but they'll just get returned.
+  // ** In a mixed expression: e.g. p = &a => p = (expr) ? p : word
+  //    it's not super clear -what- that means.
+  // ** In keeping with trying to emulate Eh's semantics as much as possible
+  //    I think this should assume that if an address appears in the expression
+  //    anywhere, that it should be interpreted as an address.
+  // ** (set as ExprKind::Promoted if there are pointers and let the caller
+  //     decide what to do)
+  auto lhs_ptr = is_pointer(then_val.kind);
+  auto rhs_ptr = is_pointer(else_val.kind);
+
+  auto both_ptr_type = (lhs_ptr && rhs_ptr) &&
+                       then_val.kind != ExprKind::Promoted &&
+                       else_val.kind != ExprKind::Promoted;
+
   auto kind = then_val.kind;
-  if (then_val.kind != else_val.kind &&
-      !both_pointers(then_val.kind, else_val.kind)) {
+  if (then_val.kind != else_val.kind && !both_ptr_type) {
 
     then_val.val = cast_to_word(then_val.val, then_val.kind, ctx);
     else_val.val = cast_to_word(else_val.val, else_val.kind, ctx);
-    kind = ExprKind::Word;
+    kind = (lhs_ptr || rhs_ptr) ? ExprKind::Promoted : ExprKind::Word;
   }
 
   // Since then/else have to agree, grab the type of one of them for the
@@ -3408,6 +3676,14 @@ Result<void, errors::EhErrorLocated> ASTLabel::codegen(Llctx &ctx) {
 
   // The rest of the codegen is in the block that follows this particular label.
   // Return the codegen for it.
+  // --> Until it's proven necessary that a terminator is
+  //     absolutely required/needs to be checked for,
+  //     don't bother checking here.
+  //
+  // ** A label in the middle of the function just emits the rest
+  //    of the body of the function-->which is guaranteed to return.
+  // ** If another label is marked, the current block will branch-always into
+  // it.
   return m_block->codegen(ctx);
 }
 
@@ -3468,6 +3744,9 @@ Result<void, errors::EhErrorLocated> ASTIf::codegen(Llctx &ctx) {
   // Create the test.
   cond = ctx.builder().CreateICmpNE(cond, ConstantInt::get(type, 0));
 
+  // Push a branch context.
+  ctx.push_branch_context();
+
   // Handle "else"
   if (m_else) {
     auto else_bb = BasicBlock::Create(ctx.ctx(), "else", parent_fn);
@@ -3509,6 +3788,9 @@ Result<void, errors::EhErrorLocated> ASTIf::codegen(Llctx &ctx) {
   then = ctx.builder().GetInsertBlock();
   if (!then->getTerminator())
     ctx.builder().CreateBr(merge);
+
+  // Pop the branch context.
+  ctx.pop_branch_context();
 
   // Set the builder to point to the "merge" block for the rest of the
   // function.
@@ -3751,13 +4033,17 @@ Result<void, errors::EhErrorLocated> ASTWordSelect::codegen(Llctx &ctx) {
   }
 
   // If it's not already a word, it's a pointer, so cast to a word.
-  if (select.kind != ExprKind::Word) {
+  // -> If it's a "promoted" pointer, it's internal representation is
+  //    a word already.
+  if (select.kind != ExprKind::Word && select.kind != ExprKind::Promoted) {
     select.val = ctx.builder().CreatePtrToInt(select.val, ctx.word_type());
     select.kind = ExprKind::Word;
   }
 
   // Push a select context for evaluation
   ctx.push_select_context({select.val, merge});
+  // Push a branch context to prevent pointer promotion
+  ctx.push_branch_context();
 
   // Like with string case, default needs to be shoved to the back.
   // -> this emits a warning located at the first default case.
@@ -3778,6 +4064,7 @@ Result<void, errors::EhErrorLocated> ASTWordSelect::codegen(Llctx &ctx) {
   }
 
   ctx.pop_select_context();
+  ctx.pop_branch_context();
 
   // -- This invariant is expected to hold; if it doesn't, then this is a
   // good place to look for malformed IR. If the cases contain a default,
@@ -3939,8 +4226,10 @@ Result<void, errors::EhErrorLocated> ASTStringSelect::codegen(Llctx &ctx) {
   }
 
   // If it's a word, assume it to be a pointer and cast it.
+  // If it's a "promoted pointer", it's internal representation is
+  // a word --> cast accordingly.
   auto ptr_type = ctx.ptr_type();
-  if (select.kind == ExprKind::Word) {
+  if (select.kind == ExprKind::Word || select.kind == ExprKind::Promoted) {
     select.val = ctx.builder().CreateIntToPtr(select.val, ptr_type);
     select.kind = ExprKind::BytePointer;
   }
@@ -3949,6 +4238,8 @@ Result<void, errors::EhErrorLocated> ASTStringSelect::codegen(Llctx &ctx) {
   // --> If there is no terminator after the statement
   //     emission, there needs to be a branch-always to merge.
   ctx.push_select_context({select.val, merge});
+  // Push a branch context to prevent pointer promotion
+  ctx.push_branch_context();
 
   // NOTE: per the semantics as written (see section 10, p 26), it doesn't
   // necessitate that the default case has to be written last in the block
@@ -3975,6 +4266,8 @@ Result<void, errors::EhErrorLocated> ASTStringSelect::codegen(Llctx &ctx) {
   }
   // Pop the select context
   ctx.pop_select_context();
+  ctx.pop_branch_context();
+
   // If the cases contain a default, then it will have been written into
   // that branches to merge--and a dead_block that is unreachable. If the
   // cases do not contain a default, then they'll need a branch-always to

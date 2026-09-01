@@ -58,6 +58,11 @@
    More on this in implementation_notes.txt
  */
 
+  /* TODO: enforce lvalue semantics in parsing for assignments
+     LHS can be: ASTWordDeref, ASTVariableExpr, ASTStringDeref for =
+     LHS can be: ASTWordDeref, ASTVariableExpr for all aug-assign.
+  */
+
 
   /* NONTERMINALS :
      - NOTE: goto_labels, g_labels, etc. are nonterminals for twit/inline assembly.

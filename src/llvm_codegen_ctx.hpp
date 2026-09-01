@@ -1,5 +1,4 @@
 #pragma once
-
 // ** pain.
 // ** Most of these need to remain, otherwise there'll be a lot of "incomplete
 // type" errors
@@ -93,56 +92,32 @@ struct SelectContext {
   SelectContext(LLVMValue *s, LLVMBasicBlock *m) : select{s}, b_merge{m} {};
 };
 
-// TODO: see ASTPreIncDec and PostIncDec comments.
-// I think this should have an explicit Array type with some minor changes to
-// ASTWordDeref/ASTStringDeref. The Pointer exprkind can and should remain.
+// Promotions should happen when an address is assigned to a word.
+// Demotions should happen when a word/byte are assigned to a word.
+// Promoted pointers should:
+//  -Force GEP address calculations (pointer arithmetic) in +/- binops
+//  -Promote other words when they're assigned to them
+//  -Be treated as pointers in indexing/dereferencing
 //
-// If an &id is the rvalue of an assignment, and the lvalue is a
-// scalar auto/extern var, it can be promoted to a "Pointer"
-// until it's reassigned to another scalar.
-//
-// This symbol information -is- tracked, so the behavior can be dealt with.
-// Such that ++p and p++, and additional binops can instead turn into GEP's
-// such that the original word-pointer semantics can be replicated.
-// ** if this does end up being the decision, remember to document it.
-
-// NOTE: one major caveat and likely big pain point is in branching.
-// If a scalar autovar gets assigned an address in one branch,
-// and a pointer in the other, the IF branch will always decide,
-// what the variable is, regardless of how it's used later.
-// (And while that would be a -wild- program, it still is -legal-)
-// --the "pointer arithmetic" I'm emulating was doine in HW, so it didn't
-// matter.
-
-// - In most contexts where it ends up used, this will at most just force an
-//   unnecessary IntToPointer
-//   (since it's assumed "Pointer" and not "Array", is a word autovar holding a
-//   pointer)
-
-// - Where it's likely to cause inconsistency is future binops.
-// -> though again, if one branch is pointer, and one is scalar,
-//    and the value is -used- in a binop, it's unclear to this compiler what's
-//    supposed to happen, since all supported targets are byte addressable.
-//
-// -> The most reasonable assumption is to assume its future use -as- a pointer,
-//    but if the address is assigned in the else block, then this will not be
-//    known.
-//
-// -> This -could- be tracked with an additional IfContext stack that tracks all
-//    promotions to pointers and let pointer assignments clobber as the default
-//    assumed intent (simple hashset of names of variables that got pointer
-//    promoted)
-
 // This is to alleviate pointer-arithmetic and casting woes.
 // Word = number,
 // Pointer = Word pointer (default implied pointer)
 // BytePointer = Strings/Byte indexing
 // Byte = byte (needs casting when rvalue).
 // Foreign = unknown, treat as a word-pointer.
-//
+// Promoted = Number that's assumed to hold an address.
 // Unknown => most likely a foreign function, has to be resolved
 // by the Node that holds the expr as one of its operands.
-enum ExprKind { Word, Pointer, BytePointer, Function, Byte, Foreign, Unknown };
+enum ExprKind {
+  Word,
+  Pointer,
+  BytePointer,
+  Function,
+  Byte,
+  Foreign,
+  Promoted,
+  Unknown
+};
 
 struct LLVMExprCodegen {
   LLVMValue *val;
@@ -272,6 +247,14 @@ class LlvmCodegenCtx {
   // SELECT STACK (nested select cases)
   std::vector<SelectContext> m_select_stack{};
 
+  // BRANCH STACK (select or if/else)
+  // This is (assumed to be) a bitfield to serve as a stack of bits;
+  //  -When entering branching control flow, this gets a bit pushed to
+  //   the stack to indicate the current level of nesting in control flow
+  //  -It's used for tracking whether to implicitly promote/demote words
+  //   to pointers during assignment.
+  std::vector<bool> m_branch_stack{};
+
   // Sentinel for main function.
   // --> upon successfully doing codegen for a main() function,
   // this needs to be set.
@@ -284,6 +267,8 @@ class LlvmCodegenCtx {
   //        that'll give the "first use" behavior for free.
   bool m_has_main = false;
 
+  // WARNINGS
+  bool m_emit_warnings;
   // DEBUG SYMBOLS
   std::optional<LlvmDebugCtx> m_debug_ctx;
   SizeOpt m_size_opt;
@@ -303,7 +288,7 @@ public:
   //    optimization.
 
   LlvmCodegenCtx(fs::path file_path, bool debug = false,
-                 SizeOpt size_opt = SizeOpt::None);
+                 bool emit_warnings = false, SizeOpt size_opt = SizeOpt::None);
 
   auto builder() & -> LLVMBuilder & { return *m_builder; }
   auto ctx() & -> LLVMCtx & { return *m_ctx; }
@@ -478,6 +463,65 @@ public:
   void add_goto_label(const std::string &label_name,
                       const std::string &fallback_name, LLVMBasicBlock *block,
                       size_t line, size_t col);
+
+  // Swap the variable ExprKind
+  // TODO: maybe just return a boolean here and let the error information
+  // be composed at the call site.
+  // -> if using result, take -in- the node's actual name/location data.
+  bool promote_to_pointer(const std::string &mangled) {
+    // If it's autovar
+    if (m_auto_kind.find(mangled) != m_auto_kind.end()) {
+      // Double-check that this is either Promoted or Word
+      {
+        auto kind = m_auto_kind[mangled];
+        assert((kind == ExprKind::Word || kind == ExprKind::Promoted) &&
+               "Tried to promote an existing auto pointer.");
+      }
+      m_auto_kind[mangled] = ExprKind::Promoted;
+      return true;
+    }
+    // Otherwise, try extrnvar
+    if (m_extern_kind.find(mangled) != m_extern_kind.end()) {
+      // Double-check that this is either Promoted or Word
+      {
+        auto kind = m_extern_kind[mangled];
+        assert((kind == ExprKind::Word || kind == ExprKind::Promoted) &&
+               "Tried to promote an existing extern pointer.");
+      }
+      m_extern_kind[mangled] = ExprKind::Promoted;
+    }
+
+    return false;
+  }
+
+  // -> if using result, take -in- the node's actual name/location data.
+  bool demote_to_word(const std::string &mangled) {
+    // If it's autovar
+    if (m_auto_kind.find(mangled) != m_auto_kind.end()) {
+
+      // Double-check that this is either Promoted or Word
+      {
+        auto kind = m_auto_kind[mangled];
+        assert((kind == ExprKind::Word || kind == ExprKind::Promoted) &&
+               "Tried to demote an existing pointer.");
+      }
+      m_auto_kind[mangled] = ExprKind::Word;
+      return true;
+    }
+    // Otherwise, try extrnvar
+    if (m_extern_kind.find(mangled) != m_extern_kind.end()) {
+      // Double-check that this is either Promoted or Word
+      {
+        auto kind = m_extern_kind[mangled];
+        assert((kind == ExprKind::Word || kind == ExprKind::Promoted) &&
+               "Tried to demote an existing extern pointer.");
+      }
+      m_extern_kind[mangled] = ExprKind::Word;
+    }
+
+    return false;
+  }
+
   void push_loop_context(const LoopContext &l_ctx) {
     m_loop_context_stack.push_back(l_ctx);
   }
@@ -502,6 +546,13 @@ public:
     assert(!m_select_stack.empty() && "Popping empty select context stack.");
 
     m_select_stack.pop_back();
+  }
+
+  void push_branch_context() { m_branch_stack.push_back(true); }
+  bool in_branch_context() { return !m_branch_stack.empty(); }
+  void pop_branch_context() {
+    assert(!m_branch_stack.empty() && "Popping empty select context stack");
+    m_branch_stack.pop_back();
   }
 
   LoopContext *loop_top() {
@@ -616,6 +667,8 @@ public:
            "Select stack not empty on function clear.");
     assert(m_loop_context_stack.empty() &&
            "Loop context stack not empty on function clear.");
+    assert(m_branch_stack.empty() &&
+           "Branch stack not empty on function clear.");
   }
 
   void clear_autovars() {
@@ -634,6 +687,9 @@ public:
 
   // Sad path for codegen should pull the path out
   // to compose a full error.
+  // *** TODO: revisit this once SourceLocation holds the input filename
+  // *** Codegen and the rest of the pipeline are expected to be parallelized
+  //     in batches when linking, to support better optimization
   fs::path extract_path() & = delete;
   fs::path extract_path() && { return std::move(m_file_path); }
 

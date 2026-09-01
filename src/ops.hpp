@@ -1,4 +1,6 @@
 #pragma once
+
+#include "result.hpp"
 #include <string_view>
 
 enum class BinopCategory { Assign, AugAssign, Expr };
@@ -38,6 +40,8 @@ enum class Binop {
   Xor,
 
 };
+
+Result<Binop, void> to_non_assign(Binop b);
 
 constexpr std::string_view to_string(Binop b) {
   switch (b) {

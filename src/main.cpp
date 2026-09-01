@@ -191,7 +191,7 @@ void process_file(CompilerContext const &ctx, const fs::path &file) {
   auto o_file = temp_directory / file.filename();
 
   // Construct a ParserDriver instance to run the parsing.
-  auto parser_driver = ParserDriver(file);
+  auto parser_driver = ParserDriver(file, ctx.emit_warnings());
 
   // This consumes the parser driver and returns its result.
   // Invariants are asserted during parsing.
@@ -225,8 +225,9 @@ void process_file(CompilerContext const &ctx, const fs::path &file) {
 
   // Construct an IR driver to perform the codegen.
   // ** Move the ParseOutput (infile + ast) into the constructor.
-  auto ir_driver = LlvmIrDriver(std::move(program), ctx.debug_symbols(),
-                                to_size_opt(ctx.optimization_level()));
+  auto ir_driver =
+      LlvmIrDriver(std::move(program), ctx.debug_symbols(), ctx.emit_warnings(),
+                   to_size_opt(ctx.optimization_level()));
 
   // It'd be lovely if C++ had shadowing, but
   // this is fine.

@@ -50,6 +50,10 @@ CompilerContext::CompilerContext(int argc, char **argv) {
       m_emit_asm = true;
     } else if (arg == "-g") {
       m_debug_symbols = true;
+    } else if (arg == "-W") {
+      m_emit_warnings = true;
+    } else if (arg == "-nostdlib") {
+      m_no_stdlib = true;
     }
     // The next argument -has- to be the output filename.
     // If there are no more args, break the loop and deal with the rest of init.

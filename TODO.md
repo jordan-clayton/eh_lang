@@ -14,6 +14,8 @@
 - **Implement a Compiler class to encapsulate the computation**
   - Update the following below and move the logic into
     methods.
+  - Let it hold the CompilerContext--add a constructor that implicitly
+    creates the context from argc/argv.
 ### REQUIRES: Drivers and Contexts
 - Change signature of process file to return the result monad
  - Extract the output file path from the result on happy path
@@ -24,29 +26,31 @@
   to reduce code -and state- duplication (output file paths coherence is error-prone)
 - Move driver code out of main and into a separate file or Compiler class
 - Factor out the sifting of compilation vs linking units to CompilerContext
-- Expose a flag in CompilerContext to compile single-threaded only
-- Parallelize the compilation loop for multi-threaded compilation
-- Figure out how to handle arbitrary threads ending up in a sad path
 
-## CompilerContext:
-- Decide whether to warn-by-default
-- Expose a flag to turn warnings on/off based on the above tack
-### REQUIRES: Clean up main -> Compiler driver class
-- If building a full Compiler driver class, the CompilerContext really
-  isn't super necessary as an object that floats around
-- It might be best as a member of said Compiler driver class
+## Parallelism/Single-Thread (and Manifest support):
+- Parallelize the compilation loop for multi-threaded compilation:
+- Figure out how to handle arbitrary threads ending up in a sad path **
+  - The jobs are done in isolation right now and are thus embarrassingly parallel
+  - This will result in slightly worse code; -flto cc arg can help.
+- Look into migrating the file-path information to SourceLocation struct
+  - The way manifests work in this language will make errors/warnings a little incoherent
+  - This information -is available- during parsing, and likely should be the way this is handled.
+- If opening up a "-codegen-units n" flag, or -st for single-thread:
+  - It's gotta be a linked binary, ( i.e. no -c )
+  - Parse in parallel (store path info in the tree)
+  - Use an internal naming scheme for temporary files
+  - Merge the ASTs: divide up m ast's / n codegen units
+  - Then Run the rest of the pipeline
 
-- If so, look at additional classes that either take the compiler context
-  or have an overload that does
- - Swap that to only taking in the data members and let the Compiler driver
-   class call its context getters to inject the data.
 
 ## Clean up codebase:
 ### REQUIRES: all of the above TODO's completed.
 - Move files into appropriate subdirectory modules:
  - e.g. ast, errors, etc.
- - OR: separate include and src directories.
- - (it's the crusty makefile that's motivating my procrastination, here)
+ - OR: separate include and src directories
+  - The compiler doesn't have the complexity to merit separating into
+    complete modules.
+  - (it's the crusty makefile that's motivating my procrastination, here)
 
 - Rename files like ast_* into whatever * is once moved into modules
 - Fix #includes to include from the module path
@@ -57,26 +61,14 @@
 - Consider implementing a precompiled header for all llvm stuff to
   make compilation faster and imports simpler (one place for pragma stack).
 
-## Linking:
-### REQUIRES: Clean up codebase (kind of):
-- Determine how best to handle linking with libeh.a
- - Adding -L (path) -leh is a nice touch that can be hardcoded into the linker
- - It should probably be an -optional- flag, but .Equal is used to implement 
-   selecting, so it's kind of necessary
-
- - It's fine that, for now, the examples just pass libeh.a as an additional include
-   but it's a lot easier for -actual- programming and compiling to have it baked in
-   to the linker, -if- the user installs the stdlib
-
- - Perhaps it's best to expose a -no-std flag in the compiler to turn off
-   static linking with the stdlib (fixes the above two tacks)
-  - Makefile can supply -no-std and link explicitly with libeh.a
-
- - If folks want no std, they need to implement an .Equal, and
-   .Enable .Disable functions for string-select, enable, disable to work
-
-
 ## STDLIB:
+- Split the stdlib into std + core
+  - Core: 
+    - signals/interrupts, (enable/disable)
+    - .Equal (string-selects rely on this)
+  - Std:
+    - The rest of what's below that doesn't fall in "std"
+
 ### Can be done in parallel/on breaks from work on compiler
 ### SIGNALS: Enable/Disable
 - Enable/Disable need -some- form of implementation for user platforms
@@ -112,21 +104,15 @@
     - It is possible to do it in Eh with bit manipulation
     - (it's probably easier to keep it in the same C file though)
 
-## Name Mangling Leftovers:
-- Consider only prefixing stdlib/function/extern identifiers.
- - Autovars don't need to be mangled, but functions will be
- - Separating mangling to skip autovars doesn't really solve problems
-   and makes lookups a lot more fragile 
-   (eg. fn has to try mangled vs non-mangled, same for all lookups really)
- - I don't really think it's beneficial to do this, but it might become 
-   necessary, so keep it in mind
-- Test additional dot-substitution
-
 ## README:
 - Update the README.md to reflect the current state of the project
 - The compiler is live and capable of producing binaries written
   in Eh.
 
 ## MANIFESTS: TBD
+- With how simple these are, it's most likely possible to do them with flex and bison
+  by using stack-states.
+- This requires some more research into how to use flex/bison (pain), but I'm pretty sure it can
+  be done
 
 ## DOCUMENTATION: TBD

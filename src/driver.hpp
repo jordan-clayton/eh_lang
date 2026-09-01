@@ -72,6 +72,7 @@ class ParserDriver {
   // Multithreading will just screw up the emission to stdout.
   bool m_trace_scanning;
   bool m_trace_parsing;
+  bool m_emit_warnings;
   std::unique_ptr<ASTStatementList> m_ast = nullptr;
   std::optional<errors::EhErrorLocated> m_error;
   yy::location m_location;
@@ -91,10 +92,11 @@ class ParserDriver {
 
 public:
   ParserDriver() = delete;
-  ParserDriver(fs::path file_path, bool trace_scanning = false,
-               bool trace_parsing = false)
-      : m_file_path{std::move(file_path)}, m_trace_scanning{trace_scanning},
-        m_trace_parsing{trace_parsing}, m_location{} {}
+  ParserDriver(fs::path file_path, bool emit_warnings = false,
+               bool trace_scanning = false, bool trace_parsing = false)
+      : m_file_path{std::move(file_path)}, m_emit_warnings{emit_warnings},
+        m_trace_scanning{trace_scanning}, m_trace_parsing{trace_parsing},
+        m_location{} {}
 
   // This is assumed to be called rarely -- for warning emission during parsing.
   // TODO: remove this and keep the file-path encapsulated
@@ -153,16 +155,18 @@ class LlvmIrDriver {
 public:
   LlvmIrDriver() = delete;
   LlvmIrDriver(fs::path mod_name, std::unique_ptr<ASTStatement> ast,
-               bool debug_symbols = false, SizeOpt size_opt = SizeOpt::None)
-      : m_llvm_ctx{std::move(mod_name), debug_symbols, size_opt},
+               bool debug_symbols = false, bool emit_warnings = false,
+               SizeOpt size_opt = SizeOpt::None)
+      : m_llvm_ctx{std::move(mod_name), debug_symbols, emit_warnings, size_opt},
         m_ast{std::move(ast)} {
     // It should never be possible to construct this with a null AST.
     assert(m_ast && "Invalid AST passed into LlvmIrDriver");
   }
 
   LlvmIrDriver(ParseOutput out, bool debug_symbols = false,
-               SizeOpt size_opt = SizeOpt::None)
-      : m_llvm_ctx{std::move(out.consume_file_path()), debug_symbols, size_opt},
+               bool emit_warnings = false, SizeOpt size_opt = SizeOpt::None)
+      : m_llvm_ctx{std::move(out.consume_file_path()), debug_symbols,
+                   emit_warnings, size_opt},
         m_ast{std::move(out.consume_ast())} {
     // Take ownership of the ParseOutput and drop it
     // at the end of the constructor.
