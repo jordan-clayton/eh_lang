@@ -54,24 +54,6 @@
 // ** Example programs all have control flow that can be used to fuzz-test the
 // invariant.
 
-// TODO: pointer-tracking/promotion (see llvm_codegen_ctx):
-// -Fix promoted-pointer GEP issue:
-//  -Stale state -> try removing the additional cast_to_ptr at the GEP
-//   calculation site for ::address methods.
-//  -The problem was most likely Promoted-pointers not being cast to ptr in
-//   binops, but it needs some cleaning up.
-//
-// - Current plan is to add ExprKind::Promoted
-// I think it's reasonable to promote a word to a pointer
-// on assignment, automatically when:
-//  1. There is no branch context (switch/if).
-//  2. The LHS is a variable.
-//  3. The RHS is a pointer.
-//  OR:
-//  -> The user has explicitly cast the RHS.
-//  Conversely: demotion to word should follow the
-//  same semantics here.
-
 using namespace llvm;
 using namespace eh_mangle;
 using Llctx = LlvmCodegenCtx;
@@ -2623,6 +2605,15 @@ Result<Value *, errors::EhErrorLocated> ASTWordDeref::address(Llctx &ctx) {
   // (!lhs_has, rhs_has) => GEP, rhs is abs ptr
   // (lhs_has, !hrs_has) => GEP, lhs is abs ptr
   // (!lhs_has, !rhs_has) => GEP, lhs is promoted to abs ptr.
+  // See above for justification: tl;dr--it's not guaranteed that the in memory
+  // representation is a pointer; a "promoted" pointer can sometimes
+  // be assumed to be "Pointer"/"BytePointer" in exprs, depending
+  // on the expression.
+  // (e.g.: ptr + ptr -> which ExprKind? Eh is typeless, so this is undecidable)
+  // -IF- the deduced pointer from the above heuristic is already ptr, then
+  // cast_to_ptr will just return it back. If it's not, or the ExprKind is
+  // not completely correct, it'll CreateIntToPtr which should get scrubbed out
+  // if it's actually a redundant call.
   if (lhs_has_ptr && rhs_has_ptr) {
     lhs.val = cast_to_ptr(lhs.val, lhs.kind, ctx);
     addr = ctx.builder().CreateAdd(lhs.val, rhs.val);
@@ -2790,11 +2781,24 @@ Result<Value *, errors::EhErrorLocated> ASTStringDeref::address(Llctx &ctx) {
   // (!lhs_has, rhs_has) => GEP, rhs is abs ptr
   // (lhs_has, !hrs_has) => GEP, lhs is abs ptr
   // (!lhs_has, !rhs_has) => GEP, lhs is promoted to abs ptr.
+  //
+  // *** It's not always guaranteed that the "pointer"
+  //     from an expr is internally pointer type.
+  //     For the most part, this should be true,
+  //     but in-case of pointer-promotion  that's
+  //     in a deeply-nested expresision, it can
+  //     propagate a word (promoted pointer)
+  //     that hasn't yet been cast above.
+  // *** cast_to_ptr will just return the pointer value again if it's already
+  //     of pointer type.
   if (lhs_has_ptr && rhs_has_ptr) {
+    lhs.val = cast_to_ptr(lhs.val, lhs.kind, ctx);
     addr = ctx.builder().CreateAdd(lhs.val, rhs.val);
   } else if (!lhs_has_ptr && rhs_has_ptr) {
+    rhs.val = cast_to_ptr(rhs.val, rhs.kind, ctx);
     addr = ctx.builder().CreateInBoundsGEP(type, rhs.val, {lhs.val});
   } else if (lhs_has_ptr && !rhs_has_ptr) {
+    lhs.val = cast_to_ptr(lhs.val, lhs.kind, ctx);
     addr = ctx.builder().CreateInBoundsGEP(type, lhs.val, {rhs.val});
   } else {
     // NOTE: this behavior does need to be documented.
@@ -2810,8 +2814,8 @@ Result<Value *, errors::EhErrorLocated> ASTStringDeref::address(Llctx &ctx) {
     //
     // *** Pointer casts can -help- with this, but if
     //     -both- are pointers, then it's UB.
-    auto ptr = cast_to_ptr(lhs.val, lhs.kind, ctx);
-    addr = ctx.builder().CreateInBoundsGEP(type, ptr, {rhs.val});
+    lhs.val = cast_to_ptr(lhs.val, lhs.kind, ctx);
+    addr = ctx.builder().CreateInBoundsGEP(type, lhs.val, {rhs.val});
   }
 
   return AddrResult::Ok(addr);

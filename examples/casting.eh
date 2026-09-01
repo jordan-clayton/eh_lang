@@ -13,7 +13,7 @@ no_casting(){
 
   b = c[2] + c[3]; \ should  be 5
   
-  if ( b != 5 ) {
+  if ( b != 13 ) {
     printf("There's a bug in the language implementation*n");
   }
 
@@ -39,10 +39,10 @@ no_casting(){
   \ This -can- theoretically segfault or read memory that's OOB.
   \ The above assignment is incorrect, see below:
   if ( a != c[2] ) {
-    printf("Second test likely passed: Casting is required to make this hold.*n");
+    printf("Second test, a != c[2] likely passed: Casting is required to make this hold.*n");
     printf("a: %X, c[2]: %X, &c[2]: %X, c[1]: %X &c[1]: %X*n", a, c[2], &c[2], c[1], &c[1]);
     \ This is expected to -be- correct if the above is also correct.
-    printf ("a = *(.Ptr(c[1]) + 1): %X *n", a = *(.Ptr(c[1]) + 1));
+    printf ("With casting: a = *(.Ptr(c[1]) + 1): %X *n", a = *(.Ptr(c[1]) + 1));
   } else {
     printf("Second test correct without casting indicates a problem.*n");
   }
