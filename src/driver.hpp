@@ -68,11 +68,11 @@ public:
 // (I miss Rust).
 class ParserDriver {
   fs::path m_file_path;
+  bool m_emit_warnings;
   // These should only really be exposed in a single-threaded context;
   // Multithreading will just screw up the emission to stdout.
   bool m_trace_scanning;
   bool m_trace_parsing;
-  bool m_emit_warnings;
   std::unique_ptr<ASTStatementList> m_ast = nullptr;
   std::optional<errors::EhErrorLocated> m_error;
   yy::location m_location;
@@ -195,11 +195,15 @@ public:
   Result<LlvmIr, errors::EhCompilationError> optimize() &&;
 };
 
+// Since this compiler is more of an artifact than a serious production
+// tool, it's not really appropriate to vendor a linker with it.
+
 class BinExporter {
   // Ir now holds the file path
   // ** modify it in-place in the constructor.
   LlvmIr m_ir;
   fs::path m_out_path;
+  bool m_flto;
 
 public:
   BinExporter() = delete;
@@ -207,15 +211,16 @@ public:
   // user tmp directory for the output.
   // ** if so, that's probably better to construct in here
   // Otherwise, take the path in as an arg.
-  BinExporter(LlvmIr ir) : m_ir{std::move(ir)} {
+  BinExporter(LlvmIr ir, bool flto = false)
+      : m_ir{std::move(ir)}, m_flto{flto} {
     // Copy the infile path and replace the extension to create the outfile
     // path.
     m_out_path = fs::path(m_ir.in_file());
     m_out_path.replace_extension("o");
   }
 
-  BinExporter(LlvmIr ir, fs::path out_path)
-      : m_ir{std::move(ir)}, m_out_path{std::move(out_path)} {
+  BinExporter(LlvmIr ir, fs::path out_path, bool flto = false)
+      : m_ir{std::move(ir)}, m_out_path{std::move(out_path)}, m_flto{flto} {
     // Replace the extension for the output
     m_out_path.replace_extension("o");
   }

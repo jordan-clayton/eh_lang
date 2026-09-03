@@ -272,7 +272,7 @@ void process_file(CompilerContext const &ctx, const fs::path &file) {
       auto am = AsmExporter(std::move(llvm_ir), std::move(o_file));
       return LlvmFinalizer(std::move(am));
     } else {
-      auto bm = BinExporter(std::move(llvm_ir), std::move(o_file));
+      auto bm = BinExporter(std::move(llvm_ir), std::move(o_file), ctx.flto());
       return LlvmFinalizer(std::move(bm));
     }
   }();

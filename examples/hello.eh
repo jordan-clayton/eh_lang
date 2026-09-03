@@ -44,5 +44,9 @@ main () {
   }
 
   putchar('*n');
-  
+  \ By default, functions that don't return a value
+  \ Or have an empty return, return undefined.
+  \ It's perfectly fine to not return anything, 
+  \ but if you want a "non-error" exit code, you must return 0.
+  return (0);  
 }

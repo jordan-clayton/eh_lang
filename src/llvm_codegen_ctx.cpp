@@ -136,6 +136,10 @@ LlvmCodegenCtx::LlvmCodegenCtx(fs::path file_path, bool debug,
   m_module->setDataLayout(m_tm->createDataLayout());
 
   if (debug) {
+    // Add the debug info version
+    m_module->addModuleFlag(Module::Warning, "Debug Info Version",
+                            DEBUG_METADATA_VERSION);
+
     // Handle MACOS -> see kaleidoscope ch 9
     if (llvm::Triple(llvm::sys::getProcessTriple()).isOSDarwin()) {
       // Darwin kernel only supports dwarf2.

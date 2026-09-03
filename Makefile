@@ -1,3 +1,4 @@
+#TODO: swap to cmake or another build system to make organizing the project easier.
 BUILD=build
 OBJDIR=$(BUILD)/obj
 SRC=src
@@ -104,22 +105,28 @@ stdlib: ehlang $(TMP)
 # so they'll require to link with STDLIB/libeh.a
 # -nostdlib will turn off linking with libeh && libffi by default
 # The flags are tacked on so that examples will still work.
-
 .PHONY: hello
 hello: ehlang stdlib
-	$(BUILD)/ehlang -o hello -nostdlib -g	$(EXAMPLES)/hello.eh $(STDLIB)/libeh.a -lffi
+	$(BUILD)/ehlang -o $(BUILD)/hello -nostdlib -g $(EXAMPLES)/hello.eh $(STDLIB)/libeh.a -lffi
 
 .PHONY: matrix
 matrix: ehlang stdlib
-	$(BUILD)/ehlang -o matrix -nostdlib -g $(EXAMPLES)/matrix.eh $(STDLIB)/libeh.a -lffi
+	$(BUILD)/ehlang -o $(BUILD)/matrix -nostdlib -g $(EXAMPLES)/matrix.eh $(STDLIB)/libeh.a -lffi
 
 .PHONY: select 
 select: ehlang stdlib
-	$(BUILD)/ehlang -o select -nostdlib -g $(EXAMPLES)/select.eh $(STDLIB)/libeh.a -lffi
+	$(BUILD)/ehlang -o $(BUILD)/select -nostdlib -g $(EXAMPLES)/select.eh $(STDLIB)/libeh.a -lffi
 
 .PHONY:fib 
-fib:ehlang stdlib
-	$(BUILD)/ehlang -o fib -nostdlib -g $(EXAMPLES)/fib.eh $(STDLIB)/libeh.a -lffi
+fib: ehlang stdlib
+	$(BUILD)/ehlang -o $(BUILD)/fib -nostdlib -g $(EXAMPLES)/fib.eh $(STDLIB)/libeh.a -lffi
+
+# NOTE: remember to link with libeh/libffi if any sort of output printing is being done.
+# NOTE: document how flto works.
+# NOTE: one -must- have clang to be able to build this example as written..
+.PHONY: lto
+lto: ehlang stdlib
+	CC=clang $(BUILD)/ehlang -o $(BUILD)/lto -g -flto -fuse-ld=lld -nostdlib $(EXAMPLES)/square.eh $(EXAMPLES)/lto.eh
 
 .PHONY: run_hello
 run_hello: hello 

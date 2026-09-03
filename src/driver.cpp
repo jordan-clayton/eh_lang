@@ -364,8 +364,16 @@ Result<fs::path, EhCompilationError> BinExporter::finalize() && {
     return Result<fs::path, EhCompilationError>::Err(std::move(cmp_err));
   }
 
-  // Afaik this is the "modern" ObjectFile and target machine o_files inherit
-  // from this.
+  // IF LTO is turned on, emit a bitcode file instead of an object file.
+  // -- to my knowledge, fat-lto is elf-only and not cross platform.
+  //    (which would have been ideal, but them's the breaks).
+  if (m_flto) {
+    WriteBitcodeToFile(m_ir.mod(), dest);
+    return Result<fs::path, EhCompilationError>::Ok(std::move(m_out_path));
+  }
+
+  // Afaik this is the "modern" ObjectFile and target machine o_files
+  // inherit from this.
   // **CGFT_ObjectFile is (might be?) deprecated.
   auto file_type = CodeGenFileType::ObjectFile;
 

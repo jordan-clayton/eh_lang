@@ -5,8 +5,7 @@
 #include <vector>
 
 class CompilerContext {
-  // Sentinel value -> ideally would prefer this to be a result monad, but this
-  // will do the same thing more quickly than I can look into std::result.
+  // TODO: swap to result monad and remove this
   bool m_init_success = false;
   // -S
   bool m_emit_asm = false;
@@ -33,6 +32,14 @@ class CompilerContext {
   // -TODO: this still needs to be hooked in.
   //  Right now it doesn't do anything.
   bool m_no_stdlib = false;
+
+  // -flto, -flto=thin, -flto=full
+  // default is thin
+  // NOTE: if -flto is enabled, the output will be an llvm
+  // bitcode file (wrapped as .o).
+  // ** The system cc -must- be clang, or the compiler will fail.
+  // ** The system linker must be able to read llvm bitcode to do lto.
+  bool m_flto = false;
 
   // NOTE: this is an idea--work it out once the driver code and
   // file-paths/etc are worked out.
@@ -66,6 +73,7 @@ public:
   auto print_help() const & -> const bool & { return m_print_help; }
   auto emit_warnings() const & -> const bool & { return m_emit_warnings; }
   auto no_std() const & -> const bool & { return m_no_stdlib; }
+  auto flto() const & -> const bool & { return m_flto; }
 
   auto optimization_level() const & -> const OptLevel & {
     return m_optimization_level;
@@ -101,6 +109,11 @@ public:
     out << "optimization_level: " << ctx.optimization_level() << '\n';
     out << "output_file_name: " << ctx.output_file_name_view() << '\n';
     out << "print_warnings: " << ctx.emit_warnings() << '\n';
+    // The tack-args has -which- flto is there if any,
+    // This is to indicate whether is any lto being performed
+    // resulting in the bitcode being embedded into the
+    // object file.
+    out << "flto: " << ctx.flto() << "\n";
     out << "no-std: " << ctx.no_std() << '\n';
     out << "input_files: ";
     for (auto file : ctx.input_files()) {

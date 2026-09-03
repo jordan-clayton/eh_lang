@@ -67,16 +67,15 @@ CompilerContext::CompilerContext(int argc, char **argv) {
     } else if (arg == "-c") {
       m_compile_only = true;
 
-      // A bootleg "starts_with".
-      // This may be more cleanly expressed in another way, but for now it's
-      // fine.
-      //
-      // If anything is tack-prefixed, it's assumed to be an arbitrary tack-arg
-      // for the linker, (or -fPIC), e.g. -lfm, etc.
-      //
-      // ** libffi is already automatically linked in due to its use in Eh's
-      // printf.
-    } else if (arg.size() > 1 && arg[0] == '-') {
+    } else if (arg.rfind("-flto", 0) == 0) {
+      m_flto = true;
+      m_tack_args.push_back(std::move(arg));
+    }
+    // If anything is tack-prefixed, it's assumed to be an arbitrary tack-arg
+    // for the linker, (or -fPIC), e.g. -lfm, etc.
+    // ** libffi is already automatically linked in due to its use in Eh's
+    // printf.
+    else if (arg.size() > 1 && arg[0] == '-') {
       m_tack_args.push_back(std::move(arg));
     }
     // Otherwise, it's a filename, and it should be appended to the files
@@ -94,6 +93,8 @@ CompilerContext::CompilerContext(int argc, char **argv) {
   // -- compile_only + emit_llvm is the way to set "emit bytecode"
   // -- If compile_only is set with emit_asm/dump_ast it's just going to be
   // ignored.
+  // ** TODO: come back to this -> I don't really know whether this
+  //    should be "error", but "warning".
   m_init_success &= (m_emit_llvm ^ m_emit_asm ^ m_dump_ast) ||
                     (!m_emit_llvm && !m_emit_asm && !m_dump_ast);
 

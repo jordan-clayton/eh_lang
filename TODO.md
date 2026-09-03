@@ -1,15 +1,4 @@
 # TODO:
-## Pointer tracking (LlvmCodegenCtx):
-- ** Introduce a "promoted" or similar.
-  - Leave Pointer/BytePointer; there's machinery to handle
-    arithmetic on autovar arrays.
-  - Promoted is clearer.
-- Implement a context stack for branching to detect
-  pointer promotion
-- Modify assignments to update internal table kind where appropriate
-  (vs pointer promotion/branching)
-
-
 ## Clean up main:
 - **Implement a Compiler class to encapsulate the computation**
   - Update the following below and move the logic into
