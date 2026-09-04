@@ -117,16 +117,21 @@ matrix: ehlang stdlib
 select: ehlang stdlib
 	$(BUILD)/ehlang -o $(BUILD)/select -nostdlib -g $(EXAMPLES)/select.eh $(STDLIB)/libeh.a -lffi
 
+# NOTE: The system cc must point to clang for this to work correctly.
+# NOTE TWICE: THIS NEEDS TO BE DOCUMENTED.
+.PHONY: select_lto
+select_lto: ehlang
+	$(BUILD)/ehlang -o $(BUILD)/select_lto -g -flto -fuse-ld=lld -nostdlib $(EXAMPLES)/select.eh $(STDLIB)/equal.eh $(STDLIB)/stdlib.c -lffi -fPIC
+
 .PHONY:fib 
 fib: ehlang stdlib
 	$(BUILD)/ehlang -o $(BUILD)/fib -nostdlib -g $(EXAMPLES)/fib.eh $(STDLIB)/libeh.a -lffi
 
 # NOTE: remember to link with libeh/libffi if any sort of output printing is being done.
 # NOTE: document how flto works.
-# NOTE: one -must- have clang to be able to build this example as written..
 .PHONY: lto
 lto: ehlang stdlib
-	CC=clang $(BUILD)/ehlang -o $(BUILD)/lto -g -flto -fuse-ld=lld -nostdlib $(EXAMPLES)/square.eh $(EXAMPLES)/lto.eh
+	$(BUILD)/ehlang -o $(BUILD)/lto -g -flto -fuse-ld=lld -nostdlib $(EXAMPLES)/square.eh $(EXAMPLES)/lto.eh
 
 .PHONY: run_hello
 run_hello: hello 
