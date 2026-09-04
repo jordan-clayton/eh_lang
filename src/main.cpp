@@ -1,4 +1,5 @@
 #include "cli_common.hpp"
+#include "compiler.hpp"
 #include "compiler_context.hpp"
 #include "driver.hpp"
 #include "errors.hpp"
@@ -8,6 +9,9 @@
 #include <filesystem>
 #include <iostream>
 #include <vector>
+
+// TODO: move most of this out of main.
+// It's all now part of the Compiler Class.
 
 #define TODO(X) assert(false && "TODO: " X);
 
@@ -27,7 +31,13 @@ fs::path temp_directory;
 // TODO: look into factoring this out into a class/namespace
 // --> it's getting a little unwieldy to read what's going on.
 int main(int argc, char **argv) {
+
+  Compiler compiler(argc, argv);
+  return std::move(compiler).run();
+
+  // TODO: delete this code once the compiler object is done.
   // This will automatically parse the arguments passed into the compiler.
+  // -> the rest of this is dead code.
   auto c_ctx = CompilerContext(argc, argv);
 
   if (!c_ctx.init_success()) {

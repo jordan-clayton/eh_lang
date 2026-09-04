@@ -6,10 +6,6 @@ static const char *tack_o = "-o";
 // libffi, this constant will have to be updated to separate the two. For now,
 // it's fine.
 static const char *tack_std = "-leh -lffi";
-// Since a host's CC is assumed to be capable of -compiling- additional programs
-// that aren't in Eh, this argument needs to be tacked on if a user wants
-// debugging symbols for all source files.
-static const char *tack_debug = "-g";
 
 // WINDOWS
 // This is probably going to be wrong. I don't currently have a setup to test
@@ -60,10 +56,6 @@ int link_program(CompilerContext const &ctx,
     cmd << tack_o;
     cmd << escape_quotes(outfile_name) << " ";
   }
-
-  // Add debugging arg if it's set.
-  if (ctx.debug_symbols())
-    cmd << tack_debug;
 
   for (size_t i = 0; i < object_files.size(); ++i) {
     if (i > 0)
@@ -139,11 +131,6 @@ int link_program(CompilerContext const &ctx,
   if (!outfile_name.empty()) {
     argv.push_back(const_cast<char *>(tack_o));
     argv.push_back(const_cast<char *>(outfile_name.c_str()));
-  }
-
-  // If debug symbols are set, pass the -g arg to the linker.
-  if (ctx.debug_symbols()) {
-    argv.push_back(const_cast<char *>(tack_debug));
   }
 
   // Push the files to link to argv.

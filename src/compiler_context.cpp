@@ -50,6 +50,8 @@ CompilerContext::CompilerContext(int argc, char **argv) {
       m_emit_asm = true;
     } else if (arg == "-g") {
       m_debug_symbols = true;
+      // Pass this through to the linker as well.
+      m_tack_args.push_back(std::move(arg));
     } else if (arg == "-W") {
       m_emit_warnings = true;
     } else if (arg == "-nostdlib") {
