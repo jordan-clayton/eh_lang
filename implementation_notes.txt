@@ -1,85 +1,5 @@
 # Some tricky-sticky bits about the language that need extra care:
 
-## Dwarf:
-- This has been implemented for the most part.
-- Things seem to be correct.
-- Local variables will be visible in the stack frame
-
-- The following are important to know and need to be documented:
-- .Nargs/.Arg do render correctly, but function parameters will be
-  scrubbed out, even at O0.
-- I can't really do much about this given the way the language works;
-  - Storing an additional alloca for a pointer will slow the code down and it's
-    not a guarantee that local parameters will remain after optimization even if I do this.
-- .Nargs appears as __EhNargs
-- .Arg will appear as __EhArg in gdb and should most likely dereference to the first element.
-- If that's a string pointer, then it's expected to show the pointer value instead of the string itself.
-- Globals are visible to watch, but only with their link name and not their internal name.
-- e.g. watch _Ehhello_world (in hello.eh).
-- These do render correctly as far as has been tested.
-
-- Watching any locals (eg __EhArg/__EhNargs) will be difficult to make sense of when it comes to recursion:
-  - Even at O0, llvm is somewhat free to do whatever it wants when it comes to those two arguments.
-  - The debug information/registers shared are repurposed for however best suits the execution.
-  - This leads to weird inconsistences like __EhNargs 0, with __EhArg holding data, etc.
-  - The code itself is fine per the current testing, so this mostly amounts to requiring
-    breakpoints to be set cleverly.
-  - Setting the breakpoint at the function start will display the correct data, but again,
-    recursive stack frames may not necessarily reflect what's expected
-  - (i.e. It's generally rather difficult to debug a recursive function, even with gdb/printing state).
-
-## Warnings/Errors:
-- Errors/warnings in-general require major cleanup.
-
-
-## Twit(...) inline assembly:
-- This is planed, and is still TODO.
-- I need to look up how to emit llvm IR for inline asm and change the AST nodes accordingly
-- At the moment their data shape is not conducive to actual codegen.
-
-## Pointer-promotion/Implicit Pointer arithmetic/Word-Addressing emulation:
-- This is still to-be-reasoned out.
-- Some of this may not be able to be fully accurate on byte-addressable hardware without significant rewrite.
-  -(i.e. a completely modelled, abstract machine addressing scheme that only operates in indices/offsets)
-
-- Arrays of pointers will only be treated as pointers if they're on the lhs of an index operation.
-  - Something like this will have incorrect pointer arithmetic: eg *(arr[i] + 1)
-
-- I hesitate to adopt Eh's (and B's) memory-cell model with word-only addressing in full:
-  - It will result in -much- slower code 
-  - every memory operation require a pointer value load + a full set of routines to compute the byte offset properly
-  - Significant index/tracking overhead will need to be added to the compiler (eww).
-  - *it still wouldn't solve the "array-of-function-pointer" problem.
-
-  - I don't actually know whether autovar pointers could be re-assigned to other addresses
-    (but that seems like a bad thing to allow).
-
-### The current plan:
-- Introduce compiler directives to explicitly cast a word to a pointer/scalar.
-  - .Ptr(...) .Wrd(...)
-  - For arrays of function pointers, this is necessary to alert the compiler whether to do pointer arithmetic.
-
-- Separate stack arrays from arbitrary "pointers" and do implicit pointer promotion
-  for certain operations (e.g. assign an address/pointer to an autovar).
-
-- Promoted pointers remain interpreted as "pointers" until re-assigned a scalar or explicitly cast.
-
-- This will incur some overhead to check for pointer promotions during branching:
-  - Any branch with a pointer-promotion is assumed to imply that the autovar is intended to be used as a pointer.
-
-- Binop exprs such as ptr / scalar are ambiguous (but not illegal), so they're treated as words.
-- Binop exprs such as ptr + scalar or ptr - scalar are assumed to be pointer-arithmetic
-
-- Binop exprs such as ptr op ptr just perform scalar arithmetic:
-  ptr +/- ptr will arrive at a well-formed byte address.
-  ptr op ptr (op is not +/-) is legal, but not recommended
-  
-- ** This is not expected to fully solve the addressing emulation problem ** 
-- ** Instead, it should be considered a best-effort emulation that avoids compromising on speed **
-
-- Tests are planned; once the compiler is live, I'll have a better idea of what to do.
-
-
 ## FFI:
 - This requires documentation.
 - c_prefixed names won't get mangled--but they will have their prefix c_ stripped, so they will be callable from C.
@@ -89,10 +9,7 @@
 - If instead the desire is to call C code from Eh, entry bindings are required.
 - Wrap the C code in an entry function with the signature from above and call the function with a c_prefix
 
-## Code structure and quality:
-- LOL.
-- If it works, it is a good code.
-- (cleanup is TODO).
+- Using clang + LTO will save on additional calls.
 
 ## Manifests
 - This is planned to be tackled after the compiler is able to compile simple programs that run correctly.
@@ -113,5 +30,3 @@
 
 - Enable/Disable for supported targets (user-space) will be done through signal handling
   - It will be implemented with libc.
-
-- I'm not sure whether this will be a unity-build, or whether files will get spread apart.

@@ -1,6 +1,6 @@
 #include "llvm_codegen_ctx.hpp"
 #include "errors.hpp"
-#include "llvm_output.hpp"
+#include "llvm_init.hpp"
 
 using namespace llvm;
 

@@ -2,7 +2,7 @@
 #include "driver.hpp"
 #include "link.hpp"
 // TODO: change this - it's a terrible name.
-#include "llvm_output.hpp"
+#include "llvm_init.hpp"
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
