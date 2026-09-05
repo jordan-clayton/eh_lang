@@ -30,6 +30,13 @@ using namespace llvm;
 using namespace errors;
 
 Result<ParseOutput, EhCompilationError> ParserDriver::error_out() {
+  // Release resources first --
+  // This is not 100% necessary since the OS -should- be cleaning up resources,
+  // but in case it doesn't, this will prevent memory leaks.
+
+  // If there's -also- a problem with fclose, it'll be hit after the user fixes
+  // their program.
+  release_resources();
   // Create the result here.
   auto err = EhCompilationError::from_located(std::move(m_error).value(),
                                               m_file_path.string());
@@ -116,7 +123,7 @@ void ParserDriver::scan_begin() {
   yyset_in(file, m_lexer);
 }
 
-void ParserDriver::scan_end() {
+int ParserDriver::release_resources() {
   FILE *fp = yyget_in(m_lexer);
 
   auto closed = std::fclose(fp);
@@ -125,7 +132,11 @@ void ParserDriver::scan_end() {
   // guard against it.
   // It should always be deleted before checking fclose though.
   yylex_destroy(m_lexer);
+  return closed;
+}
 
+void ParserDriver::scan_end() {
+  auto closed = release_resources();
   // If the file wasn't closed properly for some reason,
   // set up the error code
   //

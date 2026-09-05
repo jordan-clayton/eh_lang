@@ -1,5 +1,6 @@
 #TODO: swap to cmake or another build system to make organizing the project easier.
 BUILD=build
+TEST=test
 OBJDIR=$(BUILD)/obj
 SRC=src
 STDLIB=stdlib
@@ -136,6 +137,15 @@ lto: ehlang stdlib
 .PHONY: run_hello
 run_hello: hello 
 	$(BUILD)/hello
+
+# This is just for testing out the behavior of the multithreading.
+.PHONY: test1
+test1: ehlang $(TEST)
+	$(BUILD)/ehlang -o $(TEST)/$(BUILD)/test1 -g -nostdlib $(EXAMPLES)/square.eh $(TEST)/compile_fail.eh
+
+.PHONY: $(TEST)
+$(TEST):
+	mkdir -pv $(TEST)/$(BUILD)
 
 .PHONY: $(BUILD)
 $(BUILD):

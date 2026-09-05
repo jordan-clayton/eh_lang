@@ -84,6 +84,10 @@ class ParserDriver {
   // ** they shouldn't be, and the function parse()
   // ** should early return to propagate the error.
   void scan_begin();
+  // Since fclose can also cause errors when there's already
+  // the first (likely parse) error, this is an intermediate function
+  // that can be safely ignored on erroring out.
+  int release_resources();
   void scan_end();
   // This is only called when there are errors during parsing;
   // it's a pain to spell out consume semantics, so this isn't
