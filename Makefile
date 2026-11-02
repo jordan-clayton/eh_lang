@@ -17,10 +17,13 @@ CXXFLAGS+=-std=c++17 -MMD -MP -g -fsanitize=address
 BINDIR=usr/local/bin
 LIBDIR=usr/local/lib
 # llvm configuration flags.
-# Currently hard-set to 22; it needs to be >= 17 for opaque pointers
-# -> libs all is extremely heavy and unnecessary for now.
-# -> only bring in when exposing other targets.
-LLVM := $(shell llvm-config --cxxflags --ldflags --system-libs --libs core native)
+# TODO: please swap to CMAKE soon: versions 17..22 inclusive should
+# work with this project. Llvm-23 will not due to breaking changes
+# that I have yet to address.
+# something a la find_package(LLVM 17..<23 CONFIG) should work.
+# For now, hard-code to llvm-config-22
+# ** make a note in the readme for this.
+LLVM := $(shell llvm-config-22 --cxxflags --ldflags --system-libs --libs core native)
 
 # This should instead probably be "find"
 # -> when organzing source files, remember to change this to find.
