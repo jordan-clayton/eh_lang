@@ -69,15 +69,15 @@
      - Goto is a token and the goto/label statement productions have fewer nonterminals to travel through.
   */
 %nterm <std::unique_ptr<ASTStatementList>> program statement_list
-%nterm <std::unique_ptr<ASTStatement>> module function external statement simple_statement auto_statement extern_statement if_statement select_statement alternative_statement iterative_statement goto_statement decl_statement transfer_statement interrupt_control_statement twit_statement twit_defn next_statement break_statement return_statement repeat_statement while_statement for_statement string_select_statement word_select_statement string_case word_case auto_var
+%nterm <std::unique_ptr<ASTStatement>> module function manifest external statement simple_statement auto_statement extern_statement if_statement select_statement alternative_statement iterative_statement goto_statement decl_statement transfer_statement interrupt_control_statement twit_statement twit_defn next_statement break_statement return_statement repeat_statement while_statement for_statement string_select_statement word_select_statement string_case word_case auto_var
 %nterm <std::unique_ptr<ASTExpr>> value numeric string_constant initial_value list_element auto_size loop_ind constant named_case numeric_case signed_numeric 
 %nterm <std::unique_ptr<ASTTwitOp>> twit_op
 %nterm <std::vector<std::unique_ptr<ASTTwitOp>>> input_operands output_operands twit_ops
 %nterm <std::vector<std::unique_ptr<ASTExpr>>> fn_args initial_list list arg_list 
 %nterm <std::vector<std::unique_ptr<ASTStatement>>> auto_defns_list string_case_list word_case_list
 %nterm <std::pair<std::unique_ptr<ASTExpr>, std::unique_ptr<ASTExpr>>> w_label word_comp non_relational
-%nterm <std::string> identifier initial_string clob_reg g_label
-%nterm <std::vector<std::string>> param_list formal_param_list extern_list clobbered_registers clob_regs goto_labels g_labels asm_template
+%nterm <std::string> identifier initial_string clob_reg g_label string_text substitute
+%nterm <std::vector<std::string>> param_list formal_param_list extern_list clobbered_registers clob_regs goto_labels g_labels asm_template 
 %nterm <size_t> external_size
 %nterm <Unop> unary_op
 %nterm <Binop> relational_op
@@ -87,9 +87,12 @@
 /* String tokens */
 %token <std::string> IDENTIFIER STRING_CONST
 /* Char literals */
-%token <char> CHARACTER
+%token <char> CHARACTER WHITESPACE
 /* Integral */
 %token <size_t> NUMBER
+
+ /* This is for ending substitution manifests */
+%token NEWLINE
 
  /* TODO: test these out and see if they're hard to read:
     -They may work better if they've got single-quotes around the token literal. 
@@ -145,7 +148,7 @@
 %token LCURLY "{" RCURLY "}"
 %token LLARRY "[" RLARRY "]"
 
-%token COLON ":" SEMI ";" COMMA ""
+%token COLON ":" SEMI ";" COMMA ","
 
 %lex-param {void *lexer} {yy::location &loc} {ParserDriver& driver}
 %parse-param {void *lexer} {yy::location &loc} {ParserDriver& driver}
@@ -192,6 +195,37 @@ module : external {
          $$ = std::move($1);
        }
        ;
+  /* So, this is a gnarly thing you can do in bison. */
+manifest: identifier ASSIGN { 
+           driver.start_manifest_record(); } substitute NEWLINE {
+           driver.add_manifest(std::move($1), std::move($4));
+           driver.stop_manifest_record();
+
+        };
+
+substitute: %empty {
+             $$ = std::string{};
+          }
+          | substitute string_text {
+             $1 += $2;
+             $$ = std::move($1);
+          }
+          ;
+
+
+string_text: WHITESPACE {
+             $$ += $1;
+           }
+           | CHARACTER {
+             $$ += $1;
+           }
+           | IDENTIFIER {
+             $$ += $1;
+           }
+           | STRING_CONST {
+             $$ += $1;
+           }
+           ;
 
 external : identifier initial_value SEMI {
            auto node = ASTGlobalNumber(std::move($1), std::move($2), {loc.begin.line, loc.begin.column});
@@ -209,9 +243,19 @@ external : identifier initial_value SEMI {
            auto node = ASTGlobalArray(std::move($1), $3, std::move($5), {loc.begin.line, loc.begin.column});
            $$ = std::make_unique<ASTGlobalArray>(std::move(node));
          }
+
+       /* TODO: this is a little crusty -> probably a sign to
+        * not -do- this in general and instead use a proper preprocessor.
+        * This is more or less an experiment to see what I can get away with.
+        * */
+       | manifest {
+        /* Just return an empty statement for the manifest I guess. */
+        auto nop = ASTNop{{loc.begin.line, loc.begin.column}}; 
+        $$ = std::make_unique<ASTNop>(std::move(nop));
+       }
          ;
 
-external_size : {/* Null -> in global-scope, null is to be treated as 0.
+external_size : %empty {/* Null -> in global-scope, null is to be treated as 0.
                     A 0-size array/string will just take the maximum of either 1 or
                     vector size.
                  */
@@ -222,7 +266,7 @@ external_size : {/* Null -> in global-scope, null is to be treated as 0.
               }
               ;
 
-initial_value : { /* Null -> this resoves to ASTNumber with value 0 */
+initial_value : %empty { /* Null -> this resoves to ASTNumber with value 0 */
                   $$ = std::make_unique<ASTNumber>(ASTNumber(0, {loc.begin.line, loc.begin.column}));
               }
               | numeric { /* This resolves to ASTNumber, which has already parsed.*/
@@ -235,13 +279,13 @@ initial_value : { /* Null -> this resoves to ASTNumber with value 0 */
               }
               ;
 
-initial_string : {/* NULL -- the empty string */
+initial_string : %empty {/* NULL -- the empty string */
                   $$ = std::string{};
                }
                | STRING_CONST { $$ = std::move($1);}
                ;
 
-initial_list : { /* NULL -> this will propagate the bison-constructed empty vector. */}
+initial_list :  %empty { /* NULL -> this will propagate the bison-constructed empty vector. */}
              | list { 
                /* This propagates the list up to the global array.
                   Since this language doesn't distinguish between types,
@@ -306,7 +350,7 @@ function : identifier LMOE param_list RMOE statement {
         }
         ;
 
-param_list : {  /* Null -> this returns an empty vector (bison constructed). */
+param_list : %empty {  /* Null -> this returns an empty vector (bison constructed). */
            }
            | QUERY {
              /* I am not completely confident that this is the proper semantics
@@ -608,13 +652,13 @@ asm_template : STRING_CONST {
              }
              ;
 
-output_operands : { /* Null -> empty vector gets returned. */}
+output_operands : %empty { /* Null -> empty vector gets returned. */}
                 | twit_ops {
                   $$ = std::move($1);
                 }
                 ;
 
-input_operands : { /* Null -> empty vector gets returned. */}
+input_operands : %empty { /* Null -> empty vector gets returned. */}
                | twit_ops{ 
                  $$ = std::move($1);
                }
@@ -637,7 +681,7 @@ twit_op : STRING_CONST LMOE identifier RMOE {
        }
        ;
 
-clobbered_registers : {/* Null -> bison returns empty vector. */}
+clobbered_registers : %empty {/* Null -> bison returns empty vector. */}
                     | clob_regs { 
                       $$ = std::move($1);
                     }
@@ -659,7 +703,7 @@ clob_reg : STRING_CONST {
          }
          ;
 
-goto_labels : { /* Null -> empty vector */ }
+goto_labels : %empty { /* Null -> empty vector */ }
             | g_labels {
               /* This is effectively identical to clobbered_registers,
                  It's just a lot easier to debug with named rules.
@@ -1043,7 +1087,7 @@ for_statement : FOR LMOE loop_ind SEMI value SEMI loop_ind RMOE statement {
               }
               ;
 
-loop_ind : { /* Null */
+loop_ind : %empty { /* Null */
              $$ = nullptr;
          } 
          | value { 
@@ -1342,7 +1386,7 @@ unary_op : AMP { $$ = Unop::Addr;}
          | BITNOT {$$ = Unop::Bitnot;}
          ;
 
-arg_list : { /* Null -> empty vec */ }
+arg_list : %empty { /* Null -> empty vec */ }
          | fn_args { 
            $$ = std::move($1);
          }
@@ -1598,6 +1642,7 @@ std::unique_ptr<ASTExpr> check_swap_pseudofns(std::unique_ptr<ASTExpr> id, std::
         params.push_back(nullptr);
       }
       auto cast = ASTCast(std::move(params[0]), CastType::Byte, {loc.begin.line, loc.begin.column});
+      return std::make_unique<ASTCast>(std::move(cast));
     }
   } 
 

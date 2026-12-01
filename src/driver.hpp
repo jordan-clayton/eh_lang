@@ -73,6 +73,8 @@ class ParserDriver {
   // Multithreading will just screw up the emission to stdout.
   bool m_trace_scanning;
   bool m_trace_parsing;
+  bool m_recording_manifest;
+  std::unordered_map<std::string, std::string> m_manifest_subs{};
   std::unique_ptr<ASTStatementList> m_ast = nullptr;
   std::optional<errors::EhErrorLocated> m_error;
   yy::location m_location;
@@ -100,7 +102,7 @@ public:
                bool trace_scanning = false, bool trace_parsing = false)
       : m_file_path{std::move(file_path)}, m_emit_warnings{emit_warnings},
         m_trace_scanning{trace_scanning}, m_trace_parsing{trace_parsing},
-        m_location{} {}
+        m_recording_manifest{false}, m_location{} {}
 
   // This is assumed to be called rarely -- for warning emission during parsing.
   // TODO: remove this and keep the file-path encapsulated
@@ -108,9 +110,30 @@ public:
   auto file_name() const -> const std::string {
     return m_file_path.filename().string();
   }
+
+  // TODO: this is going to need to be more sophisticated once
+  // manifest/imports are implemented.
   void accept_ast_root(std::unique_ptr<ASTStatementList> root) {
     m_ast = std::move(root);
   }
+
+  auto recording_macro() const -> const bool { return m_recording_manifest; }
+
+  // TODO: look into making this more robust once macro substitutions
+  // are hammered out.
+  void start_manifest_record() { m_recording_manifest = true; }
+  void add_manifest(const std::string &key, const std::string &val) {
+    m_manifest_subs[key] = val;
+  }
+  // TODO: this should use clearer syntax, follow llctx.
+  // For now, just return nullptr if the key's not in the mapping.
+  std::string *get_manifest(const std::string &key) {
+    if (m_manifest_subs.find(key) == m_manifest_subs.end()) {
+      return nullptr;
+    }
+    return &m_manifest_subs[key];
+  }
+  void stop_manifest_record() { m_recording_manifest = false; }
 
   // If it gets gnarly to have error object construction in parser.y
   // bury this in the implementation file and instead take in

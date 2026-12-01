@@ -37,7 +37,7 @@
     scanning. */
 %option reentrant
  /* NOTE: this will need to be removed once to implement manifests */
-%option noyywrap nounput
+%option noyywrap
 %option batch debug
 
   /* State defintions section: Anywhere before the rules section. 
@@ -88,6 +88,7 @@ ALPHA_CHARACTER ([\._]|{LETTER})
      /* TODO: other control characters.*/
       {
         // TODO: swap this over to the error module once impemented.
+        // TODO: these should be ostream.
         std::stringstream istream("Invalid modern control character: ");
         istream << "\\" << ch;
         driver.set_parse_error(loc.begin.line, loc.begin.column, istream.str());
@@ -116,6 +117,13 @@ ALPHA_CHARACTER ([\._]|{LETTER})
     return DATA_TOKEN(CHARACTER, modern);
 }
 
+ /* TODO: these will need to branch on the state of the driver.
+  * Ideally, this will instead use a flex state, but 
+  * since manifests appear in the global scope (in parsing),
+  * this is trickier than it needs to be.
+  * The alternative is exclusive rules, but it doesn't really change
+  * the crustiness.
+  * */
 "auto"              {return TOKEN(AUTO);}
 "extrn"             {return TOKEN(EXTRN);}
 "repeat"            {return TOKEN(REPEAT);}
@@ -148,14 +156,14 @@ ALPHA_CHARACTER ([\._]|{LETTER})
 "^="                {return TOKEN(XOREQ);}
 "|="                {return TOKEN(OREQ);}
 "&"                 {return TOKEN(AMP);}
-"*"                 {return TOKEN(ASTR);}
+"*"                 {if (driver.recording_macro()) return DATA_TOKEN(STRING_CONST, yytext); else return TOKEN(ASTR);}
 "=="                {return TOKEN(EQ);}
 "!="                {return TOKEN(NEQ);}
 ">"                 {return TOKEN(GT);}
 ">="                {return TOKEN(GTEQ);}
 "<"                 {return TOKEN(LT);}
 "<="                {return TOKEN(LTEQ);}
-"+"                 {return TOKEN(PLUS);}
+"+"                 {if (driver.recording_macro()) return DATA_TOKEN(STRING_CONST, yytext); else return TOKEN(PLUS);}
 "-"                 {return TOKEN(MINUS);}
 "/"                 {return TOKEN(DIV);}
 "%"                 {return TOKEN(MOD);}
@@ -176,8 +184,8 @@ ALPHA_CHARACTER ([\._]|{LETTER})
 "}"                 {return TOKEN(RCURLY);}
 "["                 {return TOKEN(LLARRY);}
 "]"                 {return TOKEN(RLARRY);}
-"("                 {return TOKEN(LMOE);}
-")"                 {return TOKEN(RMOE);}
+"("                 {if (driver.recording_macro()) return DATA_TOKEN(STRING_CONST, yytext); else return TOKEN(LMOE);}
+")"                 {if (driver.recording_macro()) return DATA_TOKEN(STRING_CONST, yytext); else return TOKEN(RMOE);}
 ":"                 {return TOKEN(COLON);}
 ";"                 {return TOKEN(SEMI);}
 ","                 {return TOKEN(COMMA);}
@@ -214,9 +222,24 @@ ALPHA_CHARACTER ([\._]|{LETTER})
       .Nargs() and .Arg(n), in addition to others whose
       defintions, semantics, and implementations are known.)
   */
-    
+    if (driver.recording_macro()) {
+        return DATA_TOKEN(IDENTIFIER, yytext);
+    }
+
    /* Create a string from yytext. */
    std::string identifier{yytext};
+
+   if ( auto sub = driver.get_manifest(identifier); nullptr != sub ){
+      /* This means there's a manifest substitution to make,
+       * so we have to yyunput. */
+
+      for (auto it = sub -> rbegin(); it < sub -> rend(); ++it) {
+        unput(*it);
+      }
+      /* This is terrible, but I'm curious to see if it works. */
+      goto skip; 
+   }
+
    if (identifier.size() > IDENTIFIER_LIMIT){
       std::stringstream istream("Invalid identifier size: ");
       istream << identifier.size() << "Must be lower than " << IDENTIFIER_LIMIT;
@@ -225,10 +248,14 @@ ALPHA_CHARACTER ([\._]|{LETTER})
    }
    
    return DATA_TOKEN(IDENTIFIER, identifier);
-
+   skip:
+      ;
 }
 
 0{OCTAL_DIGIT}* {
+  if (driver.recording_macro()) {
+    return DATA_TOKEN(STRING_CONST, yytext);
+  }
   /* 0-prefix octal literals.  Octal literals must have -at least- one digit,
      (that digit being 0).
      NOTE: stoull will throw an exception on an invalid parse.
@@ -239,9 +266,13 @@ ALPHA_CHARACTER ([\._]|{LETTER})
 }
 
 {NONZERO_DIGIT}{DIGIT}* {
+  if (driver.recording_macro()) {
+    return DATA_TOKEN(STRING_CONST, yytext);
+  }
   /* Decimal numbers cannot be 0-prefixed. The first digit must be nonzero. 
       std::stoull(string) will implicitly parse base 10
      */
+
   unsigned long long out = std::stoull(yytext);
   return DATA_TOKEN(NUMBER, (size_t) out);
 }
@@ -249,6 +280,10 @@ ALPHA_CHARACTER ([\._]|{LETTER})
 ${HEX_DIGIT}+ {
   /* Hex digits are prefixed with $ and -must- have at least one hex digit 
   */
+
+  if (driver.recording_macro()) {
+    return DATA_TOKEN(STRING_CONST, yytext);
+  }
   
   /* The first character is $--skip it and contruct the 
      string from the hex digits.*/
@@ -256,7 +291,15 @@ ${HEX_DIGIT}+ {
   return DATA_TOKEN(NUMBER, (size_t) out);
 }
           
-[[:space:]] { /* Eat whitespace */ }
+[[:space:]] { if (driver.recording_macro()){
+    if (*yytext == '\n'){
+     return TOKEN(NEWLINE);
+    }
+    else {
+        return DATA_TOKEN(WHITESPACE, *yytext);
+    }
+  }
+}
 
 .       { 
   driver.set_parse_error(loc.begin.line, loc.begin.column, std::string("Unknown token: ") + yytext);
