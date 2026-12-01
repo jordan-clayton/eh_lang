@@ -1,8 +1,8 @@
 # TODO:
 ## Parallelism/Single-Thread (and Manifest support):
 - Look into migrating the file-path information to SourceLocation struct
-  - The way manifests work in this language will make errors/warnings a little incoherent
-  - This information -is available- during parsing, and likely should be the way this is handled.
+  - The way manifests work in this language will make errors/warnings a little incoherent.
+  - Adding the file path to SourceLocation will make this much less confusing.
 
 
 ## Clean up codebase:
@@ -63,12 +63,22 @@
 ## README:
 - Update the README.md to reflect the current state of the project
 - The compiler is live and capable of producing binaries written
-  in Eh.
+  in Eh
 
 ## MANIFESTS: TBD
-- With how simple these are, it's most likely possible to do them with flex and bison
-  by using stack-states.
-- This requires some more research into how to use flex/bison (pain), but I'm pretty sure it can
-  be done
+- Manifests in this language are nowhere near as complicated as C; they likely can be done without a full preprocessor
+- The manifest_testing has an initial experiment; the code required to bodge preprocessing all in once pass is gnarly
+- It is possible to just unput/push tokens back onto the token stream for substitution manifests.
+  - More thought is required to make this as painless as possible
+  - It might be of interest to do the manifest substitutions in flex instead of modifying
+    the parser, but I think it's unwise
+- It -should- be possible to modify the lexer to handle imports without issue
+- If modifying the grammar to accommodate substitutions (see manifest_testing for ideas), 
+  the ParserDriver state needs to be activated after assignment in the global scope
+- If preprocessing, modify ParserDriver to branch on whether it has a full in-memory stream of text (pre-processed)
+  or a file
+  - Strip substitutions out of the stream, store in a table to swap during parsing
+  - This should be feasible to do via just flex to then output a new token stream to the parser
+
 
 ## DOCUMENTATION: TBD
