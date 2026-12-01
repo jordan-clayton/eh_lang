@@ -145,7 +145,7 @@
 %token LCURLY "{" RCURLY "}"
 %token LLARRY "[" RLARRY "]"
 
-%token COLON ":" SEMI ";" COMMA ""
+%token COLON ":" SEMI ";" COMMA ","
 
 %lex-param {void *lexer} {yy::location &loc} {ParserDriver& driver}
 %parse-param {void *lexer} {yy::location &loc} {ParserDriver& driver}
@@ -211,7 +211,7 @@ external : identifier initial_value SEMI {
          }
          ;
 
-external_size : {/* Null -> in global-scope, null is to be treated as 0.
+external_size : %empty {/* Null -> in global-scope, null is to be treated as 0.
                     A 0-size array/string will just take the maximum of either 1 or
                     vector size.
                  */
@@ -222,7 +222,7 @@ external_size : {/* Null -> in global-scope, null is to be treated as 0.
               }
               ;
 
-initial_value : { /* Null -> this resoves to ASTNumber with value 0 */
+initial_value : %empty { /* Null -> this resoves to ASTNumber with value 0 */
                   $$ = std::make_unique<ASTNumber>(ASTNumber(0, {loc.begin.line, loc.begin.column}));
               }
               | numeric { /* This resolves to ASTNumber, which has already parsed.*/
@@ -235,13 +235,13 @@ initial_value : { /* Null -> this resoves to ASTNumber with value 0 */
               }
               ;
 
-initial_string : {/* NULL -- the empty string */
+initial_string : %empty {/* NULL -- the empty string */
                   $$ = std::string{};
                }
                | STRING_CONST { $$ = std::move($1);}
                ;
 
-initial_list : { /* NULL -> this will propagate the bison-constructed empty vector. */}
+initial_list :  %empty { /* NULL -> this will propagate the bison-constructed empty vector. */}
              | list { 
                /* This propagates the list up to the global array.
                   Since this language doesn't distinguish between types,
@@ -306,7 +306,7 @@ function : identifier LMOE param_list RMOE statement {
         }
         ;
 
-param_list : {  /* Null -> this returns an empty vector (bison constructed). */
+param_list : %empty {  /* Null -> this returns an empty vector (bison constructed). */
            }
            | QUERY {
              /* I am not completely confident that this is the proper semantics
@@ -608,13 +608,13 @@ asm_template : STRING_CONST {
              }
              ;
 
-output_operands : { /* Null -> empty vector gets returned. */}
+output_operands : %empty { /* Null -> empty vector gets returned. */}
                 | twit_ops {
                   $$ = std::move($1);
                 }
                 ;
 
-input_operands : { /* Null -> empty vector gets returned. */}
+input_operands : %empty { /* Null -> empty vector gets returned. */}
                | twit_ops{ 
                  $$ = std::move($1);
                }
@@ -637,7 +637,7 @@ twit_op : STRING_CONST LMOE identifier RMOE {
        }
        ;
 
-clobbered_registers : {/* Null -> bison returns empty vector. */}
+clobbered_registers : %empty {/* Null -> bison returns empty vector. */}
                     | clob_regs { 
                       $$ = std::move($1);
                     }
@@ -659,7 +659,7 @@ clob_reg : STRING_CONST {
          }
          ;
 
-goto_labels : { /* Null -> empty vector */ }
+goto_labels : %empty { /* Null -> empty vector */ }
             | g_labels {
               /* This is effectively identical to clobbered_registers,
                  It's just a lot easier to debug with named rules.
@@ -1043,7 +1043,7 @@ for_statement : FOR LMOE loop_ind SEMI value SEMI loop_ind RMOE statement {
               }
               ;
 
-loop_ind : { /* Null */
+loop_ind : %empty { /* Null */
              $$ = nullptr;
          } 
          | value { 
@@ -1342,7 +1342,7 @@ unary_op : AMP { $$ = Unop::Addr;}
          | BITNOT {$$ = Unop::Bitnot;}
          ;
 
-arg_list : { /* Null -> empty vec */ }
+arg_list : %empty { /* Null -> empty vec */ }
          | fn_args { 
            $$ = std::move($1);
          }
@@ -1598,6 +1598,7 @@ std::unique_ptr<ASTExpr> check_swap_pseudofns(std::unique_ptr<ASTExpr> id, std::
         params.push_back(nullptr);
       }
       auto cast = ASTCast(std::move(params[0]), CastType::Byte, {loc.begin.line, loc.begin.column});
+      return std::make_unique<ASTCast>(std::move(cast));
     }
   } 
 
