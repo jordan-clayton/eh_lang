@@ -1000,6 +1000,14 @@ signed_numeric : numeric {
                       num -> value() = static_cast<size_t>(static_cast<ptrdiff_t>(num -> value()) * -1);
                       $$ = std::move(num);
                     }
+                    | CHARACTER {
+                        auto num = ASTNumber((size_t)$1, {loc.begin.line, loc.begin.column});
+                        $$ = std::make_unique<ASTNumber>(std::move(num));
+                      }
+                    | MINUS CHARACTER {
+                        auto num = ASTNumber(((size_t)$2) - 1, {loc.begin.line, loc.begin.column});
+                        $$ = std::make_unique<ASTNumber>(std::move(num));
+                    }
                     ;
 
 relational_op : LT {$$ = Binop::Lt;}
@@ -1392,6 +1400,7 @@ numeric: NUMBER {
         auto num = ASTNumber($1, {loc.begin.line, loc.begin.column});
         $$ = std::make_unique<ASTNumber>(std::move(num));
        }
+       
        ;
 
 identifier : IDENTIFIER {

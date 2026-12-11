@@ -149,6 +149,10 @@ casting: ehlang stdlib
 lto: ehlang stdlib
 	$(BUILD)/ehlang -o $(BUILD)/lto -g -flto -fuse-ld=lld -nostdlib $(EXAMPLES)/square.eh $(EXAMPLES)/lto.eh
 
+.PHONY: brainfuck
+brainfuck: ehlang stdlib
+	$(BUILD)/ehlang -o $(BUILD)/brainfuck -g -nostdlib $(EXAMPLES)/brainfuck.eh $(STDLIB)/libeh.a -lffi
+
 .PHONY: run_hello
 run_hello: hello 
 	$(BUILD)/hello

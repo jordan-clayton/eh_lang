@@ -662,9 +662,15 @@ binop_assignment(ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx) {
     auto val = cast_to_word(r_eval.val, r_eval.kind, ctx);
 
     // Promotions/Demotions
-    auto needs_promotion = lhs.type() == ASTType::ASTVariableExpr &&
+    // TODO: rejig this, demote_to_word is failing unnecessarily,
+    // demotion should either be idempotent, or the heuristic for
+    // promoting/demoting pointers should be better -> if a word is already a
+    // word, then why would it need to be demoted...
+    auto needs_promotion = l_kind == ExprKind::Word &&
+                           lhs.type() == ASTType::ASTVariableExpr &&
                            !ctx.in_branch_context() && is_pointer(r_eval.kind);
-    auto needs_demotion = lhs.type() == ASTType::ASTVariableExpr &&
+    auto needs_demotion = l_kind == ExprKind::Promoted &&
+                          lhs.type() == ASTType::ASTVariableExpr &&
                           !ctx.in_branch_context() && !is_pointer(r_eval.kind);
 
     // IF the RHS is a cast, honor it, since it's explicit.
@@ -940,6 +946,8 @@ binop_aug_assign(Binop op, ASTExpr &lhs, ASTExpr &rhs, Llctx &ctx) {
         ret.val = ctx.builder().CreatePtrToInt(ret.val, word_type);
       }
     }
+
+    ctx.builder().CreateStore(ret.val, l_addr);
     break;
   }
 
@@ -3560,8 +3568,9 @@ Result<void, errors::EhErrorLocated> ASTArrayVariable::codegen(Llctx &ctx) {
 
   // Emit the debug declaration (if there's a debug ctx).
   // ** These are arrays, so their internal debug representation is pointer.
-  ctx.debug_declare_auto_var(
-      alloca, m_name, DebugTypeInfo(DebugType::Array, m_size), line(), col());
+  ctx.debug_declare_auto_var(alloca, m_name,
+                             DebugTypeInfo(DebugType::Array, m_size + 1),
+                             line(), col());
 
   // Push the alloca to the local auto symbol tables
   // ** mangled, given name, fallback name, location data.
