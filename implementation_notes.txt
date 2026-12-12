@@ -3,29 +3,30 @@
 ## FFI:
 - This requires documentation.
 - c_prefixed names won't get mangled--but they will have their prefix c_ stripped, so they will be callable from C.
-- Any C code that calls Eh functions needs to respect the stack-based calling conventions of Eh.
-- All functions have type signature: (uintptr_t, uintptr_t*) -> uintptr_t
-
-- If instead the desire is to call C code from Eh, entry bindings are required.
-- Wrap the C code in an entry function with the signature from above and call the function with a c_prefix
+- Any C code that calls Eh functions needs to respect the stack-based calling conventions of Eh (nargs, args).
+- All Eh functions have type signature: (uintptr_t, uintptr_t*) -> uintptr_t
+    - These can be empty, have fewer arguments than the eh function signature, all that matters is that
+      nargs and args agree.
+      
+- If instead the desire is to call C code from Eh, entry bindings are required
+  - Wrap the C code in an entry function with the signature from above and call the function with a c_prefix
+  -> or _EhfuncName will link
 
 - Using clang + LTO will save on additional calls.
 
 ## Manifests
-- This is planned to be tackled after the compiler is able to compile simple programs that run correctly.
+- It can be done via single-pass during parsing -> SourceLocations will need more care, as will symbol replacement.
+  -> the ParserDriver (probably) should maintain the import stack
+  -> see the test branch for ideas; at most this just needs cleanup and some good documentation.
+  -> If manifest substitutions/imports do end up getting a top level production (easiest to implement practically)
+     use std::optional (manifests are side-effects -> none; functions/globals are values -> some).
 
-- I require to spend more time with flex/bison to learn how to hijack the token stream
-  - I believe it's possible on a %Manifest to bring in the file; I'm not 100% sure
-  - Substitution manifests are more complicated; I do not yet have a solution planned.
-
-- If a single pass with flex/bison is not possible, then a full 
-  single-pass preprocessor will be implemented.
 
 ## Stdlib:
 - Some material for this has been located (to be added to references ASAP).
-- A small subset of this will be reconstructed in Eh, as they can be typeset
+- A small subset of this will be reconstructed in Eh, as they can be typeset from the reference material
 - Additional functions which can be done in Eh easily will be.
-- More complicated stdlib functions (malloc, io, Get-Vec style heap allocations) will be done through libc.
+- More complicated stdlib functions (malloc, io, Get-Vec style heap allocations) will be done through libc for now
 - This will hopefully grow as more information is located.
 
 - Enable/Disable for supported targets (user-space) will be done through signal handling
