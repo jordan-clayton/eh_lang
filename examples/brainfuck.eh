@@ -198,10 +198,11 @@ interpret_files(num_programs, programs){
 
 main(){
   \ TODO: this will need better handling or some form of dynamic memory.
+  \ For now it's capped at 1024 files.
   auto i, args[1023];
   if (.Nargs() > 0) {
     \ Parse and interpret files.
-    for (i=0; i < .Nargs(); ++i) {
+    for (i=0; i < .Nargs() && i < 1024; ++i) {
       args[i] = .Arg(i);
     }
     interpret_files(.Nargs(), args);
