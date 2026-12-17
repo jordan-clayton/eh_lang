@@ -1,10 +1,10 @@
 # Bison verbose outputs
-/src/*.output
+/src/parser/*.output
 # Generated parser file
-src/lexer.cpp
-src/parser.hpp
-src/parser.cpp
-src/lexer.h
+src/parser/lexer.cpp
+src/parser/parser.hpp
+src/parser/parser.cpp
+src/parser/lexer.h
 
 # Example files
 hello

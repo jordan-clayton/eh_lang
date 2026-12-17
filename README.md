@@ -1,4 +1,5 @@
 # EhLang
+**NOTE: this README.md is a WIP, but the information below is accurate, if a little haphazard.**
 EhLang is a compiler for the Eh programming language developed by R. Braga in 1976 at the University of Waterloo.
 This project aims to be as accurate as is feasible to the original specification, linked in [References](#References).
 I am, at this moment, unable to locate much information about its standard library. Some decisions have been
@@ -23,7 +24,15 @@ TODO: add some actual syntax documentation.
 - A libc implementation
 
 ## Building
-See BUILDING.md (TODO)
+See BUILDING.md for details(TODO)
+- NOTE: this is now a unity build - this should be documented in BUILDING.md
+- There shouldn't be any major complexities and the project should be as easy as running make:
+
+```bash
+make
+```
+
+- See the Makefile for rules to build/run examples
 
 ## Usage:
 - TODO: fill this in with a small subset of important thingies
@@ -90,6 +99,8 @@ See BUILDING.md (TODO)
 - Proper "first-use" semantics for globals
 - Manifests
 - compatibility with LLVM 23+
+- Makefile cleanup
+- Removing hard LLVM 22 requirement from Makefile
 - Language documentation
 - Standard Library
 

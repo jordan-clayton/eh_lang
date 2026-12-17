@@ -6,87 +6,67 @@ SRC=src
 STDLIB=stdlib
 TMP=$(STDLIB)/tmp
 EXAMPLES=examples
+# TODO: Figure out why on earth I set up both C and CPP flags; they should be able to fold into one.
 # NOTE: remove -Wfatalerrors once compilation errors are stamped out
 CFLAGS=-Wall -Wextra -Wfatal-errors -Wpedantic -Wpessimizing-move -Wredundant-move
-# Remember to remove -g when finished debugging
-CFLAGS+=-g
 # TODO: remove -g and -fsanitize upon release
 CXXFLAGS+=-std=c++17 -MMD -MP -g -fsanitize=address
+CPPFLAGS += -Iinclude -Isrc
 
 
 BINDIR=usr/local/bin
 LIBDIR=usr/local/lib
 # llvm configuration flags.
-# TODO: please swap to CMAKE soon: versions 17..22 inclusive should
-# work with this project. Llvm-23 will not due to breaking changes
-# that I have yet to address.
-# something a la find_package(LLVM 17..<23 CONFIG) should work.
-# For now, hard-code to llvm-config-22
-# ** make a note in the readme for this.
-LLVM := $(shell llvm-config-22 --cxxflags --ldflags --system-libs --libs core native)
+# TODO: write llvm-23/<23 agnostic implementation soon pls and get rid of this goofiness.
+# This is totally a bodge, but it should get the job done.
 
-# This should instead probably be "find"
-# -> when organzing source files, remember to change this to find.
-SOURCES := $(wildcard $(SRC)/*.cpp)
-OBJECTS := $(patsubst $(SRC)/%.cpp,$(OBJDIR)/%.o,$(SOURCES))
+ifeq ($(origin LLVM_CONFIG), undefined)
+LLVM_CONFIG := $(firstword $(foreach v,22 21 20 19 18 17,$(shell command -v llvm-config-$(v) 2>/dev/null)))
+endif
 
+ifeq ($(LLVM_CONFIG),)
+$(error No llvm-config found for LLVM 17-22. Try: make LLVM_CONFIG=/path/to/llvm-config)
+endif
 
--include $(OBJECTS:.o=.d)
+LLVM := $(shell $(LLVM_CONFIG) --cxxflags --ldflags --system-libs --libs core native)
+
+# TODO: swap "stdlib" rule to libeh.a or whichever is being used to hold the standard library.
+# TODO: for files using string-select, import Equal.eh and compile together with lto once manifests
+# are implemented - > document why; select uses .Equal under the hood.
 
 .PHONY: all
-all: ehlang stdlib
+all: $(BUILD)/ehlang stdlib
 
-.PHONY: install
-install: all
-	install -m 755 $(BUILD)/ehlang $(BINDIR)/ehlang
-	# TODO: Figure out how the stdlib is going to work -> windows dlls? etc.
-	# This is -very much not portable-
-	install $(STDLIB)/libeh.a $(LIBDIR)/libeh.a
-
-# TODO: precompile header for llvm stuff.
-# -> compilation is taking tooo long.
-
-# TODO: Preprocessor stuff -> Eh supports manifests and includes
-# The files exist but won't be implemented until the rest of the language is
-# up and running first.
-# pp_parser.cpp: pp_parser.y
-# 	bison -d -o $(SRC)/$@ $^
-
-# pp_parser.hpp: pp_parser.cpp
-
-# pp_lexer.cpp: pp_lexer.l pp_parser.hpp
-# 	lex -o $(SRC)/$@ $^
-
-$(OBJDIR)/%.o: $(SRC)/%.cpp | $(OBJDIR)
-	$(CXX) -c $(CFLAGS) $(CXXFLAGS) $(LLVM) $< -o $@
-
-.PHONY: $(OBJDIR)
-$(OBJDIR):
-	mkdir -pv $(OBJDIR)
+# TODO: Don't expose this just yet -> the stdlib is not fully hammered out.
+# .PHONY: install
+# install: all
+# 	install -m 755 $(BUILD)/ehlang $(BINDIR)/ehlang
+# 	# TODO: Figure out how the stdlib is going to work -> windows dlls? etc.
+# 	# This is -very much not portable-
+# 	install $(STDLIB)/libeh.a $(LIBDIR)/libeh.a
 
 # It's been a while since I've made a makefile, these are just so that I don't remember
 # having to re-look up what I've done here.
 # NTS: $@ = automatic variable for "program name"
 # 	 	 $^ = automatic variable for "all prerequisites"
 
-# NOTE: there's still a bit of goopiness with flex/bison.
-# --> running make in parallel probably is to blame,
-#     but if getting compile errors because of flex/bison circular dependencies
-#     then just make clean and make again.
+$(SRC)/parser/parser.cpp: $(SRC)/parser/parser.y
+	bison -v -o $@ $^
 
-$(SRC)/parser.cpp: $(SRC)/parser.y
-	bison -Wcounterexamples -v -o $@ $^
+$(SRC)/parser/parser.hpp: $(SRC)/parser/parser.cpp 
 
-$(SRC)/parser.hpp: $(SRC)/parser.cpp 
-
-$(SRC)/lexer.cpp: $(SRC)/lexer.l $(SRC)/parser.hpp
-	flex --header-file=$(SRC)/lexer.h -o $@ $^
+$(SRC)/parser/lexer.cpp: $(SRC)/parser/lexer.l $(SRC)/parser/parser.hpp
+	flex --header-file=$(SRC)/parser/lexer.h -o $@ $<
 
 .PHONY: parser
-parser: $(SRC)/parser.cpp $(SRC)/lexer.cpp
+parser: $(SRC)/parser/parser.cpp $(SRC)/parser/lexer.cpp
 
-ehlang: parser $(OBJECTS) $(BUILD)
-	$(CXX) $(OBJECTS) $(LLVM) $(CFLAGS) $(CXXFLAGS) $(LDFLAGS) -o $(BUILD)/$@  
+# TODO: this is easier to follow as an ehlang "PHONY" rule
+# Do a "BIN" or similar
+$(BUILD)/ehlang: $(SRC)/parser/parser.cpp $(SRC)/parser/lexer.cpp src/main.cpp | $(BUILD)
+	$(CXX) $(CPPFLAGS) $(SRC)/main.cpp $(LLVM) $(CFLAGS) $(CXXFLAGS) -MF $@.d -MT $@ $(LDFLAGS) -o $@
+
+-include $(BUILD)/ehlang.d
 
 # NOTE: the paths here are rather fragile.
 # --This will need care if things end up changing.
@@ -98,7 +78,7 @@ ehlang: parser $(OBJECTS) $(BUILD)
 # *** The C stuff -must- be recompiled with -fPIC
 # *** It's highly likely that anything compiled with ehlang should
 #     also have a -fPIC? I'm not sure--this needs some investigation.
-stdlib: ehlang $(TMP)
+stdlib: $(BUILD)/ehlang $(TMP)
 	cd  $(TMP) && \
 	../../$(BUILD)/ehlang -c ../../$(STDLIB)/*.eh && \
 	$(CC) -c ../../$(STDLIB)/*.c -fPIC
@@ -110,47 +90,47 @@ stdlib: ehlang $(TMP)
 # -nostdlib will turn off linking with libeh && libffi by default
 # The flags are tacked on so that examples will still work.
 .PHONY: hello
-hello: ehlang stdlib
+hello: $(BUILD)/ehlang stdlib
 	$(BUILD)/ehlang -o $(BUILD)/hello -nostdlib -g $(EXAMPLES)/hello.eh $(STDLIB)/libeh.a -lffi
 
 .PHONY: matrix
-matrix: ehlang stdlib
+matrix: $(BUILD)/ehlang stdlib
 	$(BUILD)/ehlang -o $(BUILD)/matrix -nostdlib -g $(EXAMPLES)/matrix.eh $(STDLIB)/libeh.a -lffi
 
 .PHONY: select 
-select: ehlang stdlib
+select: $(BUILD)/ehlang stdlib
 	$(BUILD)/ehlang -o $(BUILD)/select -nostdlib -g $(EXAMPLES)/select.eh $(STDLIB)/libeh.a -lffi
 
 # NOTE: The system cc must point to clang for this to work correctly.
 # NOTE TWICE: THIS NEEDS TO BE DOCUMENTED.
 .PHONY: select_lto
-select_lto: ehlang
+select_lto: $(BUILD)/ehlang
 	$(BUILD)/ehlang -o $(BUILD)/select_lto -g -flto -fuse-ld=lld -nostdlib $(EXAMPLES)/select.eh $(STDLIB)/equal.eh $(STDLIB)/stdlib.c -lffi -fPIC
 
 .PHONY:fib 
-fib: ehlang stdlib
+fib: $(BUILD)/ehlang stdlib
 	$(BUILD)/ehlang -o $(BUILD)/fib -nostdlib -g $(EXAMPLES)/fib.eh $(STDLIB)/libeh.a -lffi
 
 .PHONY:asm 
-asm: ehlang stdlib
+asm: $(BUILD)/ehlang stdlib
 	$(BUILD)/ehlang -o $(BUILD)/asm -nostdlib -g $(EXAMPLES)/asm.eh $(STDLIB)/libeh.a -lffi
 
 .PHONY:incdec 
-incdec: ehlang stdlib
+incdec: $(BUILD)/ehlang stdlib
 	$(BUILD)/ehlang -o $(BUILD)/incdec -nostdlib -g $(EXAMPLES)/incdec.eh $(STDLIB)/libeh.a -lffi
 
 .PHONY:casting 
-casting: ehlang stdlib
+casting: $(BUILD)/ehlang stdlib
 	$(BUILD)/ehlang -o $(BUILD)/casting -nostdlib -g $(EXAMPLES)/casting.eh $(STDLIB)/libeh.a -lffi
 
 # NOTE: remember to link with libeh/libffi if any sort of output printing is being done.
 # NOTE: document how flto works.
 .PHONY: lto
-lto: ehlang stdlib
+lto: $(BUILD)/ehlang stdlib
 	$(BUILD)/ehlang -o $(BUILD)/lto -g -flto -fuse-ld=lld -nostdlib $(EXAMPLES)/square.eh $(EXAMPLES)/lto.eh
 
 .PHONY: brainfuck
-brainfuck: ehlang stdlib
+brainfuck: $(BUILD)/ehlang stdlib
 	$(BUILD)/ehlang -o $(BUILD)/brainfuck -g -nostdlib $(EXAMPLES)/brainfuck.eh $(STDLIB)/libeh.a -lffi
 
 .PHONY: run_hello
@@ -195,12 +175,17 @@ run_casting: casting
 run_lto: lto
 	$(BUILD)/lto
 
+.PHONY: run_brainfuck_hw 
+run_brainfuck_hw: brainfuck
+	$(BUILD)/brainfuck $(EXAMPLES)/hw.bf
+
 
 # TESTS:
 # This first test is just for testing out the behavior of the multithreading.
 # The program is expected to gracefully fail out when it hits a compilation error.
+# TODO: This is probably irrelevant; I don't know why I wrote this.. -> just get rid of it.
 .PHONY: test1
-test1: ehlang $(TEST)
+test1: $(BUILD)/ehlang $(TEST)
 	$(BUILD)/ehlang -o $(TEST)/$(BUILD)/test1 -g -nostdlib $(EXAMPLES)/square.eh $(TEST)/compile_fail.eh
 
 .PHONY: $(TEST)
@@ -215,9 +200,7 @@ $(BUILD):
 $(TMP):
 	mkdir -pv $(TMP)
 
-# NOTE: clean is going to also nuke OBJDIR, since it's in build.
-# This will not scrub out executables like "hello" compiled with ehlang.
 .PHONY: clean
 clean:
-	rm -rf *.o *.a *.out *.ll *.bc *.ast *.s $(SRC)/parser.cpp $(SRC)/parser.hpp $(SRC)/lexer.cpp $(SRC)/parser.output $(BUILD) $(TMP)
+	rm -rf *.o *.a *.out *.ll *.bc *.ast *.s $(SRC)/parser/parser.cpp $(SRC)/parser/parser.hpp $(SRC)/parser/lexer.cpp $(SRC)/parser/parser.output $(BUILD) $(TMP)
 
