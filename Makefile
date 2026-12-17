@@ -1,4 +1,4 @@
-#TODO: swap to cmake or another build system to make organizing the project easier.
+#TODO: Clean this Makefile up, pls.
 BUILD=build
 TEST=test
 OBJDIR=$(BUILD)/obj
@@ -37,7 +37,7 @@ LLVM := $(shell $(LLVM_CONFIG) --cxxflags --ldflags --system-libs --libs core na
 .PHONY: all
 all: $(BUILD)/ehlang stdlib
 
-# TODO: Don't expose this just yet -> the stdlib is not fully hammered out.
+# Don't expose this just yet -> the stdlib is not fully hammered out.
 # .PHONY: install
 # install: all
 # 	install -m 755 $(BUILD)/ehlang $(BINDIR)/ehlang
