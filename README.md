@@ -24,9 +24,9 @@ TODO: add some actual syntax documentation.
 - A libc implementation
 
 ## Building
-See BUILDING.md for details(TODO)
+See BUILDING.md for details(TODO?)
 - NOTE: this is now a unity build - this should be documented in BUILDING.md
-- There shouldn't be any major complexities and the project should be as easy as running make:
+- There shouldn't be any major complexities and building really should be as easy as running make:
 
 ```bash
 make
@@ -55,16 +55,20 @@ make
 
 - Oddities: 
   - stack-collections have a syntactic shape, and the "size" is actually the final index number
-    (0 based indexing).
+    (0-based indexing).
+
+  - Escape characters (eg. \n) must use the historical * instead of \ (ie. *n for newline). The latter, '\', is designated for comments.
 
   - Functions don't necessarily need to be brought into module scope to be used. The only thing required is
     that they -exist- before they're used (i.e. use-before-declare is still a semantic error, 
     but foreign function calls will link properly if they're passed to the linker)
 
     - However, if you need the -address- of the first codeword of the function, you must extrn the symbol name.
+    - use-before-declare issues with linked symbols will appear as a linker error and these will have an _Eh prefixed name.
 
-  - ** double check this --> I believe you can byte-index an arbitrary word/word array, (and I -think- it's legal)
+  - ** double check this --> I believe, if memory serves, you can byte-index an arbitrary word/word array, (and I -think- it's legal)
     - It's a trick that can be exploited for byte manipulation without having to mask it.
+    - byte-names (byte index on an identifier) cannot aug-assign byte values. This is illegal in the language and is checked during parsing.
   
   - The language does -very little- to prevent you from making errors; the semantic analysis is very light.
 
@@ -100,9 +104,9 @@ make
 - Manifests
 - compatibility with LLVM 23+
 - Makefile cleanup
-- Removing hard LLVM 22 requirement from Makefile
 - Language documentation
 - Standard Library
+- Update References with additional located documents
 
 ## References:
 - Specification: [link](https://cs.uwaterloo.ca/research/tr/1976/CS-76-45.pdf)
